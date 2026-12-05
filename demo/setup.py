@@ -20,19 +20,19 @@ sys.path.insert(0, HERE)
 from pane import SCENES  # noqa: E402
 
 TABS = [
-    ("Shop", ["flaky", "react", "review"], [0.3333, 0.5]),
-    ("API", ["uuid", "changelog", "limits"], [0.3333, 0.5]),
-    ("Docs", ["quickstart", "german"], [0.6667]),
+    ("Product + Hiring", ["flaky", "react", "applicants"], [0.3333, 0.5]),
+    ("Sales", ["pitch", "contract", "followup"], [0.3333, 0.5]),
+    ("Writing", ["investor", "blog"], [0.6667]),
 ]
 ROWS = {
-    "limits": ("api-7c", "needs you", "permission", 70),
+    "followup": ("sales-7c", "needs you", "permission", 70),
     "flaky": ("shop-3f", "done", None, 3 * 60),
-    "review": ("shop-a2", "done", None, 18 * 60),
-    "quickstart": ("docs-5b", "working", None, 150),
-    "uuid": ("api-1e", "working", None, 245),
+    "applicants": ("hiring-a2", "done", None, 18 * 60),
+    "investor": ("reports-5b", "working", None, 150),
+    "pitch": ("sales-1e", "working", None, 245),
     "react": ("shop-d9", "working", None, 400),
-    "changelog": ("api-c4", "idle", None, 2 * 3600),
-    "german": ("docs-08", "idle", None, 9 * 3600),
+    "contract": ("legal-c4", "idle", None, 2 * 3600),
+    "blog": ("blog-08", "idle", None, 9 * 3600),
 }
 SHIP = {"flaky": "fix/cart-fixture"}
 
