@@ -13,6 +13,7 @@ ours=0
 if [ -f "$TARGET" ] && [ ! -L "$TARGET" ] && grep -q "$MARK" "$TARGET" 2>/dev/null; then ours=1; fi
 
 if [ "$ours" = 1 ]; then
+  "$TARGET" hook --remove >/dev/null 2>&1 || true
   "$TARGET" undock 2>/dev/null || true
   rm -f "$TARGET"
   say "Removed $TARGET"

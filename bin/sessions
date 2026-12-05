@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
@@ -11,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 HOME = os.path.expanduser("~")
 CLAUDE_HOME = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 REGISTRY = os.path.join(CLAUDE_HOME, "sessions")
@@ -19,6 +20,8 @@ PROJECTS = os.path.join(CLAUDE_HOME, "projects")
 TERMINAL = "com.superlogical.terminal"
 STATE_DIR = os.path.join(HOME, ".cache", "rex-claude-sessions")
 GO_FILE = os.path.join(STATE_DIR, "go.json")
+SHIP_DIR = os.path.join(STATE_DIR, "ship")
+SETTINGS = os.path.join(CLAUDE_HOME, "settings.json")
 REX_CONFIG = os.environ.get("REX_CONFIG") or os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "rex", "init.lua")
 DEMO = os.environ.get("REX_CLAUDE_SESSIONS_DEMO")
@@ -38,6 +41,9 @@ REX = find_rex()
 ORDER = {"needs you": 0, "error": 1, "done": 2, "working": 3, "idle": 4, "unknown": 5}
 COLOR = {"needs you": "1;33", "error": "1;31", "done": "32", "working": "36", "idle": "2", "unknown": "2"}
 MARK = {"needs you": "▲", "error": "✖", "done": "✔", "working": "●", "idle": "○", "unknown": "?"}
+SHIP = "🚢"
+SHIP_CELLS = 3
+AT_REST = ("done", "idle")
 
 
 class RexError(Exception):
@@ -194,6 +200,75 @@ def block_call(pane, method):
     return rex_json("block", "call", "-s", pane["session_id"], "-b", pane["block_id"], method, check=False)
 
 
+def git(*args):
+    try:
+        r = subprocess.run(["git", *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def commit_state(common, sha):
+    refs = git("--git-dir", common, "for-each-ref", "--contains", sha, "--format=%(refname)", "refs/heads", "refs/remotes")
+    if refs is None:
+        return "gone"
+    if "refs/remotes/" in refs:
+        return "pushed"
+    return "waits" if refs else "gone"
+
+
+def note_commit(session_id, folder, fresh=900):
+    found = (git("-C", folder, "rev-parse", "--show-toplevel", "--git-common-dir", "HEAD") or "").split("\n")
+    if len(found) != 3:
+        return False
+    top, common, sha = found[0], os.path.normpath(os.path.join(folder, found[1])), found[2]
+    made = git("-C", folder, "log", "-1", "--format=%ct", sha) or "0"
+    if time.time() - int(made) > fresh or not git("--git-dir", common, "remote"):
+        return False
+    if commit_state(common, sha) != "waits":
+        return False
+    mark = {"folder": top, "common": common, "sha": sha, "at": time.time(),
+            "branch": git("-C", folder, "symbolic-ref", "--short", "-q", "HEAD") or ""}
+    os.makedirs(SHIP_DIR, exist_ok=True)
+    path = os.path.join(SHIP_DIR, "%s.%s.json" % (session_id, hashlib.sha1(top.encode()).hexdigest()[:12]))
+    with open(path + ".tmp", "w") as f:
+        json.dump(mark, f)
+    os.replace(path + ".tmp", path)
+    return True
+
+
+def ship_of(session_id):
+    if not session_id:
+        return None
+    waiting = []
+    for path in glob.glob(os.path.join(SHIP_DIR, glob.escape(session_id) + ".*.json")):
+        try:
+            with open(path) as f:
+                mark = json.load(f)
+            state = commit_state(mark["common"], mark["sha"])
+        except (OSError, ValueError, KeyError):
+            continue
+        if state == "waits":
+            waiting.append(mark)
+            continue
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    if not waiting:
+        return None
+    newest = max(waiting, key=lambda m: m["at"])
+    return {"branch": newest["branch"], "folder": newest["folder"], "since": newest["at"], "folders": len(waiting)}
+
+
+def to_ship(row):
+    return bool(row.get("ship")) and row["state"] in AT_REST
+
+
+def by_urgency(r):
+    return (r["me"], ORDER.get(r["state"], 9), not to_ship(r), r["age_seconds"] if r["age_seconds"] is not None else 10 ** 9)
+
+
 def transcript(session_id):
     hits = glob.glob(os.path.join(PROJECTS, "*", session_id + ".jsonl"))
     return hits[0] if hits else None
@@ -240,7 +315,7 @@ def demo_rows():
     now = time.time()
     me = os.environ.get("REX_BLOCK")
     blank = {"topic": "", "kind": None, "activity": None, "subtasks": [], "project": "", "cwd": "",
-             "claude_session_id": None, "rex": None}
+             "claude_session_id": None, "rex": None, "ship": None}
     for n, r in enumerate(rows):
         for key, value in blank.items():
             r.setdefault(key, value)
@@ -249,7 +324,7 @@ def demo_rows():
         r["since"] = now - seconds if seconds is not None else None
         r["age"] = age_text(seconds)
         r["me"] = bool(r["rex"]) and r["rex"].get("block_id") == me
-    rows.sort(key=lambda r: (r["me"], ORDER.get(r["state"], 9), r["age_seconds"] if r["age_seconds"] is not None else 10 ** 9))
+    rows.sort(key=by_urgency)
     return rows
 
 
@@ -308,6 +383,7 @@ def collect(with_detail=False):
             "cwd": cwd,
             "pid": pid,
             "claude_session_id": entry.get("sessionId"),
+            "ship": ship_of(entry.get("sessionId")),
             "me": p["block_id"] == me,
             "rex": p,
         })
@@ -329,10 +405,11 @@ def collect(with_detail=False):
             "cwd": entry.get("cwd") or "",
             "pid": pid,
             "claude_session_id": entry.get("sessionId"),
+            "ship": ship_of(entry.get("sessionId")),
             "me": False,
             "rex": None,
         })
-    rows.sort(key=lambda r: (r["me"], ORDER.get(r["state"], 9), r["age_seconds"] if r["age_seconds"] is not None else 10 ** 9))
+    rows.sort(key=by_urgency)
     if with_detail:
         with ThreadPoolExecutor(max_workers=8) as pool:
             details = list(pool.map(lambda r: detail(r["claude_session_id"]) if r["claude_session_id"] else {}, rows))
@@ -367,6 +444,8 @@ def table(rows, other):
             topic += "  (%d sub-task%s)" % (len(r["subtasks"]), "" if len(r["subtasks"]) == 1 else "s")
         if r["state"] == "needs you" and r["kind"]:
             topic += "  [%s]" % r["kind"]
+        if to_ship(r):
+            topic += "  [to ship: %s]" % (r["ship"].get("branch") or "a commit that is not pushed")
         if r["me"]:
             topic += "  (this pane)"
         state = "%s %s" % (MARK.get(r["state"], "?"), r["state"])
@@ -792,18 +871,21 @@ def cmd_ui(args):
                 text, spans, x = "", [], 1
                 for r in rows[start:start + per_line]:
                     key, tail = row_key(r), age(r)
-                    topic = clip(r["topic"] or r["name"], max(4, width - 7 - len(tail)))
+                    ship = SHIP_CELLS if to_ship(r) else 0
+                    topic = clip(r["topic"] or r["name"], max(4, width - 7 - ship - len(tail)))
                     style = "7" if key == selected else "1;33;4" if r["state"] == "needs you" else "4"
-                    text += " \033[%sm%s\033[0m \033[%sm%s\033[0m\033[2m  %s\033[0m%s" % (
-                        COLOR.get(r["state"], "0"), MARK.get(r["state"], "?"), style, topic, tail,
-                        " " * max(0, width - 5 - len(topic) - len(tail)))
+                    text += " \033[%sm%s\033[0m%s \033[%sm%s\033[0m\033[2m  %s\033[0m%s" % (
+                        COLOR.get(r["state"], "0"), MARK.get(r["state"], "?"), " " + SHIP if ship else "", style, topic, tail,
+                        " " * max(0, width - 5 - ship - len(topic) - len(tail)))
                     spans.append((x, x + width - 1, key))
                     x += width
                 lines.append((text, spans))
             return lines
 
         def listing():
-            lines = [("\033[1m Claude sessions\033[0m\033[2m · %d open · %s\033[0m" % (len(rows), time.strftime("%H:%M")), [])]
+            waits = sum(1 for r in rows if to_ship(r))
+            lines = [("\033[1m Claude sessions\033[0m\033[2m · %d open%s · %s\033[0m"
+                      % (len(rows), " · %d to ship" % waits if waits else "", time.strftime("%H:%M")), [])]
             if not loaded:
                 lines.append(("\033[2m loading…\033[0m", []))
             group = None
@@ -816,10 +898,12 @@ def cmd_ui(args):
                 tail = age(r)
                 if r["state"] == "needs you" and r["kind"]:
                     tail = "%s · %s" % (r["kind"], tail)
-                topic = clip(r["topic"] or r["name"], max(10, cols - 8 - len(tail)))
+                ship = SHIP_CELLS if to_ship(r) else 0
+                topic = clip(r["topic"] or r["name"], max(10, cols - 8 - ship - len(tail)))
                 style = "7;4" if key == selected else "4"
-                lines.append((" \033[2m%s\033[0m \033[%sm%s\033[0m \033[%sm%s\033[0m\033[2m  %s\033[0m"
-                              % (number, COLOR.get(r["state"], "0"), MARK.get(r["state"], "?"), style, topic, tail),
+                lines.append((" \033[2m%s\033[0m \033[%sm%s\033[0m%s \033[%sm%s\033[0m\033[2m  %s\033[0m"
+                              % (number, COLOR.get(r["state"], "0"), MARK.get(r["state"], "?"), " " + SHIP if ship else "",
+                                 style, topic, tail),
                               [(1, cols, key)]))
             return lines
 
@@ -940,6 +1024,105 @@ def cmd_ui(args):
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
 
 
+COMMITS = re.compile(r"\bgit(?:\s+(?:-[Cc]\s+(?:\"[^\"]*\"|'[^']*'|\S+)|-\S+))*\s+(?:commit|merge|rebase|cherry-pick|revert|am)\b")
+FOLDERS = re.compile(r"(?:\bcd|\s-C)\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))")
+ASSIGNED = re.compile(r"(?:^|[\s;&|])([A-Za-z_]\w*)=(?:\"([^\"]*)\"|'([^']*)'|([^\s;&|]+))")
+HOOK_MARK = "rex-claude-sessions"
+HOOK = {"type": "command", "command": '"$HOME/.local/bin/sessions" hook 2>/dev/null || true # %s' % HOOK_MARK,
+        "async": True, "timeout": 30}
+
+
+def commit_folders(command, cwd):
+    known = {m.group(1): next(g for g in m.groups()[1:] if g is not None) for m in ASSIGNED.finditer(command)}
+    out = [cwd] if cwd else []
+    for m in FOLDERS.finditer(command):
+        folder = next(g for g in m.groups() if g is not None)
+        folder = re.sub(r"\$\{?(\w+)\}?", lambda v: known.get(v.group(1), os.environ.get(v.group(1), v.group(0))), folder)
+        folder = os.path.normpath(os.path.join(cwd or "/", os.path.expanduser(folder)))
+        if folder not in out:
+            out.append(folder)
+    return [f for f in out if os.path.isdir(f)]
+
+
+def hooked():
+    try:
+        with open(SETTINGS) as f:
+            return HOOK_MARK in f.read()
+    except OSError:
+        return False
+
+
+def set_hook(on):
+    try:
+        with open(SETTINGS) as f:
+            text = f.read()
+    except OSError:
+        text = ""
+    try:
+        settings = json.loads(text) if text.strip() else {}
+    except ValueError:
+        die("%s is not valid JSON. Fix it, then run this again." % SETTINGS)
+    if not isinstance(settings, dict):
+        die("%s does not hold a JSON object. Fix it, then run this again." % SETTINGS)
+    groups = (settings.get("hooks") or {}).get("PostToolUse") or []
+    kept = []
+    for group in groups:
+        ours = [h for h in group.get("hooks") or [] if HOOK_MARK in (h.get("command") or "")]
+        if not ours:
+            kept.append(group)
+        elif len(ours) < len(group.get("hooks") or []):
+            kept.append(dict(group, hooks=[h for h in group["hooks"] if h not in ours]))
+    if on:
+        kept.append({"matcher": "Bash", "hooks": [HOOK]})
+    if kept == groups:
+        return False
+    hooks = dict(settings.get("hooks") or {})
+    if kept:
+        hooks["PostToolUse"] = kept
+    else:
+        hooks.pop("PostToolUse", None)
+    if hooks:
+        settings["hooks"] = hooks
+    else:
+        settings.pop("hooks", None)
+    if text and not os.path.exists(SETTINGS + ".before-" + HOOK_MARK):
+        shutil.copy2(SETTINGS, SETTINGS + ".before-" + HOOK_MARK)
+    indent = re.search(r"\n([ \t]+)\"", text)
+    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
+    with open(SETTINGS + ".tmp", "w") as f:
+        json.dump(settings, f, indent=indent.group(1) if indent else 2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(SETTINGS + ".tmp", SETTINGS)
+    return True
+
+
+def cmd_hook(args):
+    if args.install or args.remove:
+        changed = set_hook(args.install)
+        if args.install:
+            print("Added the commit hook to %s." % SETTINGS if changed else "%s already has the commit hook." % SETTINGS)
+            print("A Claude Code session that runs now may need a restart to get the hook.")
+        else:
+            print("Removed the commit hook from %s." % SETTINGS if changed else "%s has no commit hook." % SETTINGS)
+        return
+    try:
+        event = json.load(sys.stdin)
+    except ValueError:
+        return
+    command = (event.get("tool_input") or {}).get("command") or ""
+    session_id = event.get("session_id")
+    if not session_id or not COMMITS.search(command):
+        return
+    for folder in commit_folders(command, event.get("cwd") or ""):
+        note_commit(session_id, folder)
+    for path in glob.glob(os.path.join(SHIP_DIR, "*.json")):
+        try:
+            if time.time() - os.path.getmtime(path) > 30 * 86400:
+                os.remove(path)
+        except OSError:
+            pass
+
+
 def cmd_doctor(args):
     checks = []
 
@@ -962,6 +1145,7 @@ def cmd_doctor(args):
     check("Rex knows the claude_go action", "claude_go" in listed, "Run `rex config reload`, then `rex config check`.")
     check("Claude Code session folder: %s" % REGISTRY, os.path.isdir(REGISTRY), "Start Claude Code once. Set CLAUDE_CONFIG_DIR if you moved its folder.")
     check("`sessions` is on your PATH", bool(shutil.which("sessions")), "Add ~/.local/bin to your PATH.")
+    check("Claude Code runs the commit hook for the ship mark: %s" % SETTINGS, hooked(), "Run `sessions hook --install`.")
     if all(checks):
         rows, other = collect()
         print("\n%d Claude Code session%s found, %d other pane%s." % (len(rows), "" if len(rows) == 1 else "s", other, "" if other == 1 else "s"))
@@ -1009,6 +1193,10 @@ def main():
     ui.set_defaults(func=cmd_ui)
     sub.add_parser("dock", help="put the compact sessions list in every tab").set_defaults(func=cmd_dock)
     sub.add_parser("undock", help="close the sessions list in every tab").set_defaults(func=cmd_undock)
+    hook = sub.add_parser("hook", help="note a commit for the ship mark; Claude Code runs this after each Bash command")
+    hook.add_argument("--install", action="store_true", help="add the hook to Claude Code's settings.json")
+    hook.add_argument("--remove", action="store_true", help="remove the hook from Claude Code's settings.json")
+    hook.set_defaults(func=cmd_hook)
     sub.add_parser("doctor", help="check the installation").set_defaults(func=cmd_doctor)
     args = ap.parse_args()
     try:

@@ -28,6 +28,7 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 
 - **The list, in every tab.** A compact pane sits above your top-right pane. It has one line per session, grouped by state, and it updates when a session changes state. A new tab gets its own list.
 - **Click to go there.** A click on a line switches Rex to that session's tab and focuses its pane. The arrow keys and Enter do the same, and so do the keys 1 to 9.
+- **A ship mark.** A session that made a commit and did not push it shows 🚢 while it rests. So you see which sessions wait for your word to ship.
 - **Cmd+J picker.** Press Cmd+J anywhere in Rex, type a few letters of a session's topic and press Enter.
 - **A skill for Claude Code.** Ask any session "what waits for me?" and it reports on the others. It can pass your instruction to another session or close one. Those two actions go through Claude Code's normal permission prompt.
 - **A plain command.** `sessions` prints the same list as a table. `sessions --json` gives it to your own scripts.
@@ -39,6 +40,8 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 | ● | working | The session runs. |
 | ○ | idle | The session rests and you have seen its result. |
 | ✖ | failed | The session stopped with an error. |
+
+🚢 beside the mark of a `done` or `idle` session: the session made a commit that no remote branch holds yet. The mark goes away when the commit is pushed.
 
 ![After the click, Rex shows the tab of the session that waits for a permission](site/assets/screenshot-jump.png)
 
@@ -69,14 +72,16 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 | `~/.local/bin/sessions` | The command. |
 | `~/.config/rex/init.lua` | One line at the end. It loads `rex/claude-sessions.lua`, which defines the picker, the jump and the Cmd+J key. |
 | `~/.claude/skills/rex-claude-sessions` | The skill. |
-| `~/.cache/rex-claude-sessions` | A small file with the target of the last jump. |
+| `~/.claude/settings.json` | One hook after Bash commands. It notes each commit that a session makes, for the ship mark. |
+| `~/.cache/rex-claude-sessions` | A small file with the target of the last jump, and one small file per commit that waits to ship. |
 
-The installer keeps a copy of your `init.lua` next to it before it adds the line. Everything runs on your Mac. Nothing is sent to a server.
+The installer keeps a copy of your `init.lua` and of your `settings.json` next to each file before it changes it. Everything runs on your Mac. Nothing is sent to a server.
 
 ## Settings
 
 - **Another key for the picker.** Put `CLAUDE_SESSIONS_KEY = "cmd+shift+j"` in your `init.lua`, above the rex-claude-sessions line. Use `false` for no key.
 - **No skill.** Run the installer with `REX_CLAUDE_SESSIONS_SKILL=0`.
+- **No ship mark.** Run the installer with `REX_CLAUDE_SESSIONS_HOOK=0`. `sessions hook --remove` takes the hook out later and `sessions hook --install` puts it back.
 - **Other folders.** The tool follows `CLAUDE_CONFIG_DIR` and `REX_CONFIG` when you set them.
 
 ## Update and remove
@@ -94,6 +99,7 @@ sh ~/.local/share/rex-claude-sessions/uninstall.sh
 - **Sessions.** `sessions` asks Rex for every pane, its foreground process and its title. It matches the processes with the session files that Claude Code keeps in `~/.claude/sessions`.
 - **States.** Claude Code reports its state to the terminal with the Program Status Protocol. Rex keeps that state per pane, and the list reads it from Rex.
 - **The list.** It is one Python file with no dependencies. It listens to `rex events`, so it redraws when a state changes and stays idle between changes.
+- **The ship mark.** Claude Code runs `sessions hook` in the background after each Bash command. When the command made a commit, the hook notes that commit for the session. The list then asks git whether a remote branch holds the commit, and shows 🚢 until one does. A repository with no remote gets no mark.
 - **The jump.** The Rex app does not change its visible tab when the command line moves the focus. So the list writes the target to a file and asks the app to run one of its own actions through AppleScript: `tell application "Rex" to perform "claude_go"`. That action focuses the pane and selects its tab.
 
 ## When something does not work
@@ -103,6 +109,7 @@ Run `sessions doctor` first. It checks Rex, the line in `init.lua` and the Claud
 - **A click focuses the pane, but the tab does not change.** Run `rex config reload`. If macOS asks to let Rex control Rex, allow it.
 - **The list is gone.** Run `sessions dock`, or open the Rex command palette and choose "Claude: Open Sessions List".
 - **A session shows "outside Rex".** It runs in another terminal. The list shows it, but there is no pane to go to.
+- **A session has a commit that is not pushed, but no 🚢.** The session started before the hook was installed, so its commits were not noted. Start the session again and the next commit gets the mark.
 
 Tested with Rex 1.0 and Claude Code 2.1 on macOS.
 

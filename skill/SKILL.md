@@ -20,7 +20,9 @@ The user runs several Claude Code sessions at once, each in its own Rex pane. Th
 sessions --json --detail
 ```
 
-Each entry has `name`, `topic`, `state`, `kind`, `age`, `subtasks`, `project`, `last_prompt`, `last_reply`, `me`, and `rex` (tab number, tab label, pane position). `rex` is null for a session that runs outside Rex.
+Each entry has `name`, `topic`, `state`, `kind`, `age`, `subtasks`, `project`, `ship`, `last_prompt`, `last_reply`, `me`, and `rex` (tab number, tab label, pane position). `rex` is null for a session that runs outside Rex.
+
+`ship` is not null when the session made a commit that is not pushed yet. `ship.branch` names the branch and `ship.folder` the folder. A session with `ship` that is `done` or `idle` waits for the user's word to ship. The list shows 🚢 on its line.
 
 States:
 
@@ -30,7 +32,7 @@ States:
 - `idle`: at rest, and the user has seen it.
 - `error`: failed and stopped.
 
-Show the user a table: state, age, tab and pane, topic, and one short phrase on what the session wants from them. Take that phrase from `last_reply`, not from `topic`. The topic is an automatic title and is often out of date. Put `needs you` first, then `done`, `working`, `idle`. Leave out the row with `me: true`, or put it last. Say which idle sessions are old enough to close, but do not close them.
+Show the user a table: state, age, tab and pane, topic, and one short phrase on what the session wants from them. Take that phrase from `last_reply`, not from `topic`. The topic is an automatic title and is often out of date. Put `needs you` first, then `done`, `working`, `idle`. Mark each session that waits to ship with 🚢 and its branch, and name these sessions in one line above the table. Leave out the row with `me: true`, or put it last. Say which idle sessions are old enough to close, but do not close them.
 
 For a quick look without detail, `sessions` prints a plain table.
 
@@ -74,4 +76,5 @@ The other sessions hold the user's work and act with the user's authority.
 - Run `sessions doctor`. It checks Rex, the config line, and the session folder, and says what to fix.
 - A session shows `outside Rex`: it runs in another terminal. You can report on it, but not jump, type or close.
 - State looks wrong: Rex takes the state from what Claude Code reports to the terminal. `sessions show NAME` gives the truth on screen.
+- No 🚢 on a session with a commit that is not pushed: the mark comes from a hook that Claude Code runs after each Bash command. A session that started before the hook was installed has none. `sessions doctor` says whether the hook is installed.
 - A jump focuses the pane but the tab does not change: the Rex app did not run the `claude_go` action. Run `rex config reload`, then `sessions doctor`.

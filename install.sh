@@ -90,12 +90,22 @@ if [ -d "$CLAUDE_HOME" ] && [ "${REX_CLAUDE_SESSIONS_SKILL:-1}" != "0" ]; then
   cp "$DEST/skill/SKILL.md" "$SKILL/SKILL.md"
 fi
 
+HOOK=""
+if [ -d "$CLAUDE_HOME" ] && [ "${REX_CLAUDE_SESSIONS_HOOK:-1}" != "0" ]; then
+  if "$TARGET" hook --install >/dev/null 2>&1; then
+    HOOK="$CLAUDE_HOME/settings.json"
+  else
+    say "The commit hook for the ship mark was not added. Run 'sessions hook --install' to see why."
+  fi
+fi
+
 say ""
 say "rex-claude-sessions is installed."
 say "  command   $TARGET"
 say "  files     $DEST"
 say "  Rex       one line added to $CONFIG"
 if [ -n "$SKILL" ]; then say "  skill     $SKILL"; fi
+if [ -n "$HOOK" ]; then say "  hook      one entry in $HOOK"; fi
 say ""
 
 if [ -n "${REX_BLOCK:-}" ]; then
