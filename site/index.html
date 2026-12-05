@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rex-claude-sessions: every Claude Code session in one list</title>
+<meta name="description" content="A small pane for the Rex terminal. It lists every running Claude Code session with its state. Click a line and Rex takes you to that session, in any tab.">
+<meta property="og:title" content="Every Claude Code session in one list">
+<meta property="og:description" content="A small pane for the Rex terminal. Click a line and Rex takes you to that session, in any tab. Open source, one command to install.">
+<meta property="og:image" content="https://rex.iliya.ai/assets/og.png">
+<meta property="og:url" content="https://rex.iliya.ai">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0d11'/%3E%3Cpath d='M8 9l4 4-4 4' fill='none' stroke='%23e3a83f' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M15 10h9M15 16h9M8 23h16' stroke='%23c9ced6' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0a0c10;
+    --panel: #10141a;
+    --line: #232a35;
+    --text: #e7eaee;
+    --muted: #98a1ae;
+    --amber: #e3a83f;
+    --green: #5fbf77;
+    --cyan: #58b7c4;
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 17px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; text-decoration-color: #4a5466; text-underline-offset: 3px; }
+  a:hover { text-decoration-color: var(--amber); }
+  code, pre, .mono { font-family: var(--mono); }
+  p code, td code { white-space: nowrap; font-size: 0.92em; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+  header { display: flex; justify-content: space-between; align-items: center; padding: 22px 0; font-size: 15px; }
+  header .name { font-family: var(--mono); font-weight: 500; text-decoration: none; }
+  header nav a { margin-left: 22px; color: var(--muted); text-decoration: none; }
+  header nav a:hover { color: var(--text); }
+
+  .hero { padding: 56px 0 28px; max-width: 800px; }
+  h1 { font-size: clamp(34px, 5.4vw, 56px); line-height: 1.08; letter-spacing: -0.02em; margin: 0 0 20px; font-weight: 700; }
+  .lead { font-size: clamp(18px, 2.1vw, 21px); color: #c3c9d2; margin: 0 0 32px; max-width: 680px; }
+
+  .install { display: flex; align-items: stretch; gap: 10px; max-width: 680px; }
+  .cmd {
+    flex: 1; min-width: 0; display: flex; align-items: center;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 0 16px; height: 54px; overflow-x: auto; white-space: nowrap;
+    font-family: var(--mono); font-size: 15px;
+  }
+  .cmd .prompt { color: var(--amber); margin-right: 10px; user-select: none; }
+  button.copy {
+    font: inherit; font-size: 15px; font-weight: 600; cursor: pointer;
+    background: var(--amber); color: #171106; border: 0; border-radius: 10px; padding: 0 22px; height: 54px;
+    min-width: 96px;
+  }
+  button.copy:hover { background: #efb850; }
+  button.copy:focus-visible, a:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+  .under { color: var(--muted); font-size: 15px; margin: 14px 0 0; }
+
+  .shot { margin: 44px 0 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: #0b0d11; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55); }
+  .shot video, .shot img { display: block; width: 100%; height: auto; }
+  .caption { color: var(--muted); font-size: 15px; margin: 12px 2px 0; }
+
+  section { padding: 76px 0 0; }
+  h2 { font-size: clamp(24px, 3vw, 32px); letter-spacing: -0.01em; margin: 0 0 26px; font-weight: 650; }
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px 24px; }
+  .card h3 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
+  .card p { margin: 0; color: #bcc3cd; }
+  .card.wide { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 28px; align-items: center; }
+  .card.wide img { width: 100%; border-radius: 8px; border: 1px solid var(--line); display: block; }
+  .legend { list-style: none; padding: 0; margin: 14px 0 0; font-size: 16px; }
+  .legend li { margin: 6px 0; color: #bcc3cd; }
+  .legend .mark { font-family: var(--mono); display: inline-block; width: 22px; }
+  .needs { color: var(--amber); } .done { color: var(--green); } .work { color: var(--cyan); } .idle { color: var(--muted); }
+
+  .steps { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; }
+  ol.plain { margin: 0; padding-left: 22px; }
+  ol.plain li { margin: 0 0 12px; color: #bcc3cd; }
+  ul.files { list-style: none; margin: 12px 0 0; padding: 0; font-size: 15px; }
+  ul.files li { margin: 8px 0; color: #bcc3cd; }
+  ul.files code { color: var(--text); font-size: 14px; }
+  pre.block {
+    margin: 12px 0 0; background: #0b0e13; border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px 14px; font-size: 14px; overflow-x: auto; white-space: pre; color: #d6dbe2;
+  }
+  pre.wrap-text { white-space: pre-wrap; }
+  .textbtn { background: none; border: 0; color: var(--amber); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; padding: 8px 0 0; }
+  .textbtn:hover { text-decoration: underline; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 16px; }
+  td { padding: 11px 0; border-top: 1px solid var(--line); vertical-align: top; }
+  td:first-child { font-family: var(--mono); font-size: 14px; white-space: nowrap; padding-right: 28px; color: var(--text); }
+  td:last-child { color: #bcc3cd; }
+
+  .faq { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 40px; }
+  .faq h3 { font-size: 17px; margin: 18px 0 6px; font-weight: 600; }
+  .faq p { margin: 0; color: #bcc3cd; }
+
+  footer { margin-top: 90px; border-top: 1px solid var(--line); padding: 28px 0 44px; color: var(--muted); font-size: 15px; display: flex; flex-wrap: wrap; gap: 8px 28px; justify-content: space-between; }
+  footer p { margin: 0; }
+
+  @media (max-width: 780px) {
+    .hero { padding-top: 34px; }
+    .install { flex-direction: column; }
+    button.copy { width: 100%; }
+    .grid, .steps, .faq, .card.wide { grid-template-columns: minmax(0, 1fr); }
+    td:first-child { white-space: normal; }
+    section { padding-top: 56px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="name" href="/">rex-claude-sessions</a>
+    <nav>
+      <a href="#install">Install</a>
+      <a href="https://github.com/iliyavalchanov/rex-claude-sessions">GitHub</a>
+    </nav>
+  </header>
+
+  <div class="hero">
+    <h1>Every Claude Code session in one list.</h1>
+    <p class="lead">A small pane for the <a href="https://rex.superlogical.com">Rex</a> terminal. It shows each running Claude Code session and its state. Click a line and Rex takes you to that session, in any tab.</p>
+    <div class="install">
+      <div class="cmd" id="cmd"><span class="prompt">$</span><span id="cmd-text">curl -fsSL https://rex.iliya.ai/install.sh | sh</span></div>
+      <button class="copy" data-copy="cmd-text">Copy</button>
+    </div>
+    <p class="under">Paste it in a Rex pane. Needs macOS, Rex and Claude Code. Open source under the MIT license.</p>
+  </div>
+
+  <div class="shot">
+    <video id="demo" autoplay muted loop playsinline poster="/assets/poster.jpg" aria-label="A click on a line in the sessions list switches Rex to the tab of that session.">
+      <source src="/assets/demo.mp4" type="video/mp4">
+    </video>
+  </div>
+  <p class="caption">The recording uses a demo workspace with made-up sessions.</p>
+
+  <section>
+    <h2>What you get</h2>
+    <div class="grid">
+      <div class="card wide">
+        <div>
+          <h3>The list, in every tab</h3>
+          <p>A compact pane sits above your top-right pane. It has one line per session, grouped by state, and it updates when a session changes state. A new tab gets its own list.</p>
+          <ul class="legend">
+            <li><span class="mark needs">▲</span>needs you: a permission, a question or a login</li>
+            <li><span class="mark done">✔</span>done, and you have not read it yet</li>
+            <li><span class="mark work">●</span>working</li>
+            <li><span class="mark idle">○</span>idle</li>
+          </ul>
+        </div>
+        <img src="/assets/list.png" alt="The sessions list: eight Claude Code sessions grouped under Needs you, Done, Working and Idle." loading="lazy">
+      </div>
+      <div class="card">
+        <h3>Click to go there</h3>
+        <p>A click on a line switches Rex to that session's tab and focuses its pane. The arrow keys and Enter do the same.</p>
+      </div>
+      <div class="card">
+        <h3>Cmd+J picker</h3>
+        <p>Press Cmd+J anywhere in Rex. Type a few letters of a session's topic and press Enter.</p>
+      </div>
+      <div class="card">
+        <h3>A skill for Claude Code</h3>
+        <p>Ask any session "what waits for me?" and it reports on the others. It can pass your instruction to another session or close one. Those two actions go through Claude Code's normal permission prompt.</p>
+      </div>
+      <div class="card">
+        <h3>A plain command</h3>
+        <p><code>sessions</code> prints the same list as a table, and <code>sessions --json</code> gives it to your own scripts.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <h2>Install</h2>
+    <div class="steps">
+      <div class="card">
+        <ol class="plain">
+          <li>Open a pane in Rex and run the command.
+            <pre class="block" id="cmd2">curl -fsSL https://rex.iliya.ai/install.sh | sh</pre>
+            <button class="textbtn" data-copy="cmd2">Copy command</button>
+          </li>
+          <li>The list opens in every tab. Click a line.</li>
+        </ol>
+        <h3 style="margin-top:26px">Or let Claude Code do it</h3>
+        <p>Paste this into a Claude Code session that runs in Rex.</p>
+        <pre class="block wrap-text" id="ask">Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install.sh | sh` in this Rex pane, then run `sessions doctor` and tell me what changed on my machine.</pre>
+        <button class="textbtn" data-copy="ask">Copy prompt</button>
+      </div>
+      <div class="card">
+        <h3>What the installer changes</h3>
+        <ul class="files">
+          <li><code>~/.local/share/rex-claude-sessions</code><br>the files</li>
+          <li><code>~/.local/bin/sessions</code><br>the command</li>
+          <li><code>~/.config/rex/init.lua</code><br>one line at the end, which loads the picker and the jump</li>
+          <li><code>~/.claude/skills/rex-claude-sessions</code><br>the skill</li>
+        </ul>
+        <p style="margin-top:16px">Everything runs on your Mac. It sends nothing to a server.</p>
+        <h3 style="margin-top:22px">Remove it</h3>
+        <pre class="block">sh ~/.local/share/rex-claude-sessions/uninstall.sh</pre>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Commands</h2>
+    <table>
+      <tr><td>sessions</td><td>Print every session: state, age, tab, pane and topic.</td></tr>
+      <tr><td>sessions dock</td><td>Add the list to every tab that has none.</td></tr>
+      <tr><td>sessions undock</td><td>Close the list in every tab.</td></tr>
+      <tr><td>sessions go NAME</td><td>Switch Rex to a session.</td></tr>
+      <tr><td>sessions show NAME</td><td>Print the end of a session's screen.</td></tr>
+      <tr><td>sessions tell NAME "text"</td><td>Type text into a session's prompt and press Enter. It refuses when that session waits for an answer.</td></tr>
+      <tr><td>sessions close NAME</td><td>Exit a session, close its pane and print the command that resumes it.</td></tr>
+      <tr><td>sessions doctor</td><td>Check the installation and say what to fix.</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Questions</h2>
+    <div class="faq">
+      <div>
+        <h3>Does it work in other terminals?</h3>
+        <p>No. Rex provides the panes, the states and the jump between tabs.</p>
+      </div>
+      <div>
+        <h3>Linux or Windows?</h3>
+        <p>Not now. The jump between tabs uses AppleScript, so it needs the Mac app.</p>
+      </div>
+      <div>
+        <h3>Where do the states come from?</h3>
+        <p>Claude Code reports its state to the terminal. Rex keeps it, and the list reads it from Rex.</p>
+      </div>
+      <div>
+        <h3>The list is gone. How do I get it back?</h3>
+        <p>Run <code>sessions dock</code>, or open the Rex command palette and choose "Claude: Open Sessions List".</p>
+      </div>
+      <div>
+        <h3>Cmd+J is taken on my Mac.</h3>
+        <p>Put <code>CLAUDE_SESSIONS_KEY = "cmd+shift+j"</code> in your init.lua, above the rex-claude-sessions line. Use <code>false</code> for no key.</p>
+      </div>
+      <div>
+        <h3>Something does not work.</h3>
+        <p>Run <code>sessions doctor</code>. If that does not help, <a href="https://github.com/iliyavalchanov/rex-claude-sessions/issues">open an issue</a>.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <p>Built by <a href="https://iliya.ai">Iliya Valchanov</a>. <a href="https://github.com/iliyavalchanov/rex-claude-sessions">Source on GitHub</a>, MIT license.</p>
+    <p>Not affiliated with Anthropic or Superlogical.</p>
+  </footer>
+</div>
+<script>
+  document.querySelectorAll("[data-copy]").forEach(function (button) {
+    var label = button.textContent;
+    button.addEventListener("click", function () {
+      var text = document.getElementById(button.dataset.copy).textContent.trim();
+      var done = function () {
+        button.textContent = "Copied";
+        setTimeout(function () { button.textContent = label; }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done);
+      } else {
+        var area = document.createElement("textarea");
+        area.value = text;
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+        done();
+      }
+    });
+  });
+  var demo = document.getElementById("demo");
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    demo.removeAttribute("autoplay");
+    demo.pause();
+    demo.controls = true;
+  }
+</script>
+</body>
+</html>

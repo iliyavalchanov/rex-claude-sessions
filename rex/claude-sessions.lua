@@ -1,0 +1,84 @@
+local home     = os.getenv("HOME")
+local sessions = home .. "/.local/bin/sessions"
+local go_file  = home .. "/.cache/rex-claude-sessions/go.json"
+
+local function jump(target)
+  local _, err = rex.call("session.focus_block", { session_id = target.session_id, block_id = target.block_id })
+  if err ~= nil then error(err, 0) end
+  rex.client.queue("session.select", { session_id = target.session_id, window_id = target.window_id })
+end
+
+rex.action{
+  name     = "claude_sessions",
+  title    = "Claude: Go to Session…",
+  category = "Claude",
+  keywords = "sessions list control center agents jump",
+  args     = { dry = "boolean?" },
+  run      = function(ctx, args)
+    local r, err = rex.exec({ sessions, "--json" }, { timeout = 20 })
+    if r == nil or not r.ok then
+      error("sessions failed: " .. (err or (r and r.stderr) or "unknown"), 0)
+    end
+    local data = rex.json.decode(r.stdout) or {}
+    local icons = { ["needs you"] = "person", error = "tag", done = "star", working = "gear", idle = "clock" }
+    local items, targets = {}, {}
+    for _, s in ipairs(data.sessions or {}) do
+      if s.rex then
+        local where = "tab " .. s.rex.tab
+        if s.rex.tab_label ~= "" then where = where .. " " .. s.rex.tab_label end
+        if s.rex.position ~= "" and s.rex.position ~= "full" then where = where .. " · " .. s.rex.position end
+        local sub = s.name .. " · " .. where
+        if #s.subtasks > 0 then sub = sub .. " · " .. #s.subtasks .. " sub-tasks" end
+        if s.rex.block_id == ctx.block_id then sub = sub .. " · you are here" end
+        items[#items + 1] = {
+          id       = s.rex.block_id,
+          title    = (s.topic ~= "" and s.topic) or s.name,
+          subtitle = sub,
+          detail   = s.state .. " " .. s.age,
+          icon     = icons[s.state],
+        }
+        targets[s.rex.block_id] = s.rex
+      end
+    end
+    if args.dry then return items end
+
+    local id = rex.ui.pick{
+      title       = "Claude sessions",
+      placeholder = "Filter sessions",
+      items       = items,
+    }
+    if id == nil then return end
+    jump(targets[id])
+  end,
+}
+
+rex.action{
+  name     = "claude_go",
+  title    = "Claude: Go to Chosen Session",
+  category = "Claude",
+  run      = function()
+    local f = io.open(go_file, "r")
+    if not f then return end
+    local target = rex.json.decode(f:read("*a"))
+    f:close()
+    if not target or not target.session_id or not target.block_id then return end
+    jump(target)
+  end,
+}
+
+rex.action{
+  name     = "claude_sessions_list",
+  title    = "Claude: Open Sessions List",
+  category = "Claude",
+  keywords = "sessions control center links list dock",
+  run      = function()
+    local r, err = rex.exec({ sessions, "dock" }, { timeout = 30 })
+    if r == nil or not r.ok then
+      error("sessions dock failed: " .. (err or (r and r.stderr) or "unknown"), 0)
+    end
+  end,
+}
+
+local key = rawget(_G, "CLAUDE_SESSIONS_KEY")
+if key == nil then key = "cmd+j" end
+if key then rex.bind(key, "claude_sessions") end

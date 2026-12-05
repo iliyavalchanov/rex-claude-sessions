@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+STATE = os.path.join(HERE, ".state")
+DATA = os.path.join(STATE, "sessions.json")
+PY = sys.executable
+REX = os.path.join(os.environ.get("REX_BIN_DIR") or "", "rex")
+if not os.path.isfile(REX):
+    REX = shutil.which("rex") or "rex"
+SHELL = "com.superlogical.terminal.shell"
+LABEL = "demo"
+
+sys.path.insert(0, HERE)
+from pane import SCENES  # noqa: E402
+
+TABS = [
+    ("Shop", ["flaky", "react", "review"], [0.3333, 0.5]),
+    ("API", ["uuid", "changelog", "limits"], [0.3333, 0.5]),
+    ("Docs", ["quickstart", "german"], [0.6667]),
+]
+ROWS = {
+    "limits": ("api-7c", "needs you", "permission", 70),
+    "flaky": ("shop-3f", "done", None, 3 * 60),
+    "review": ("shop-a2", "done", None, 18 * 60),
+    "quickstart": ("docs-5b", "working", None, 150),
+    "uuid": ("api-1e", "working", None, 245),
+    "react": ("shop-d9", "working", None, 400),
+    "changelog": ("api-c4", "idle", None, 2 * 3600),
+    "german": ("docs-08", "idle", None, 9 * 3600),
+}
+
+
+def rex(*args):
+    r = subprocess.run([REX, *args], capture_output=True, text=True, timeout=20)
+    if r.returncode != 0:
+        sys.exit("rex %s: %s" % (" ".join(args[:3]), r.stderr.strip()))
+    return r.stdout
+
+
+def call(session, method, payload):
+    return json.loads(rex("api", "call", "-s", session, method, json.dumps(payload)))
+
+
+def pane(key):
+    return [PY, os.path.join(HERE, "pane.py"), key]
+
+
+def up():
+    os.makedirs(STATE, exist_ok=True)
+    rows, session = [], None
+    for index, (tab, keys, ratios) in enumerate(TABS, 1):
+        if session is None:
+            made = json.loads(rex("new", LABEL, "--window", tab, "--shell=none", "--json", "--", *pane(keys[0])))
+            session = made["session_id"]
+            window, first = made["initial_windows"][0]["window_id"], made["initial_windows"][0]["block_ids"][0]
+        else:
+            before = {w["window_id"] for w in json.loads(rex("session", "inspect", session, "--json"))["windows"]}
+            rex("window", "new", "-s", session, tab, "--shell=none", "--focus=false", "--", *pane(keys[0]))
+            view = json.loads(rex("session", "inspect", session, "--json"))
+            new = next(w for w in view["windows"] if w["window_id"] not in before)
+            window, first = new["window_id"], new["layers"][0]["blocks"][0]["block_id"]
+        rex("block", "rename", "-s", session, first, SCENES[keys[0]]["title"])
+        blocks = [first]
+        for key, ratio in zip(keys[1:], ratios):
+            made = call(session, "session.new_split", {
+                "anchor_id": blocks[-1], "direction": "horizontal", "side": "after", "ratio": ratio, "focus": False,
+                "layout": {"block": {"flavor": SHELL, "label": SCENES[key]["title"], "options": {"command": pane(key)}}}})
+            blocks.append(made["block_ids"][0])
+        places = ["left", "middle", "bottom right"] if len(keys) == 3 else ["left", "bottom right"]
+        for key, block, place in zip(keys, blocks, places):
+            name, state, kind, seconds = ROWS[key]
+            rows.append({"name": name, "topic": SCENES[key]["title"], "state": state, "kind": kind, "age_seconds": seconds,
+                         "rex": {"session_id": session, "session_label": LABEL, "window_id": window, "tab": index,
+                                 "tab_label": tab, "block_id": block, "pane_label": SCENES[key]["title"], "position": place}})
+        call(session, "session.new_split", {
+            "anchor_id": blocks[-1], "direction": "vertical", "side": "before", "ratio": 0.38, "focus": False,
+            "layout": {"block": {"flavor": SHELL, "label": "Sessions", "options": {"command": [
+                "/usr/bin/env", "REX_CLAUDE_SESSIONS_DEMO=" + DATA, PY, os.path.join(ROOT, "bin", "sessions"), "ui", "--docked"]}}}})
+    with open(DATA, "w") as f:
+        json.dump({"session_id": session, "sessions": rows}, f, indent=1)
+    print(session)
+
+
+def down():
+    subprocess.run([REX, "kill", LABEL], capture_output=True)
+    shutil.rmtree(STATE, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    {"up": up, "down": down}[sys.argv[1] if len(sys.argv) > 1 else "up"]()

@@ -1,0 +1,111 @@
+#!/bin/sh
+set -eu
+
+REPO="iliyavalchanov/rex-claude-sessions"
+REF="${REX_CLAUDE_SESSIONS_REF:-main}"
+MARK="rex-claude-sessions"
+DEST="$HOME/.local/share/rex-claude-sessions"
+BIN="$HOME/.local/bin"
+TARGET="$BIN/sessions"
+CONFIG="${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}"
+CLAUDE_HOME="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+BUNDLED_REX="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'rex-claude-sessions: %s\n' "$*" >&2; exit 1; }
+
+[ "$(uname -s)" = "Darwin" ] || fail "this needs macOS. The Rex app and the jump between tabs are Mac only."
+
+REX=""
+if [ -n "${REX_BIN_DIR:-}" ] && [ -x "$REX_BIN_DIR/rex" ]; then
+  REX="$REX_BIN_DIR/rex"
+elif command -v rex >/dev/null 2>&1; then
+  REX="$(command -v rex)"
+elif [ -x "$BUNDLED_REX" ]; then
+  REX="$BUNDLED_REX"
+fi
+[ -n "$REX" ] || fail "Rex was not found. Install it from https://rex.superlogical.com, open it once, then run this again in a Rex pane."
+
+new_enough='import sys; sys.exit(sys.version_info < (3, 8))'
+PY=""
+if xcode-select -p >/dev/null 2>&1 && /usr/bin/python3 -c "$new_enough" 2>/dev/null; then
+  PY="/usr/bin/python3"
+elif command -v python3 >/dev/null 2>&1 && python3 -c "$new_enough" 2>/dev/null; then
+  PY="$(command -v python3)"
+fi
+[ -n "$PY" ] || fail "Python 3.8 or newer was not found. Run 'xcode-select --install', then run this again."
+
+SRC=""
+case "$0" in
+  *install.sh)
+    here="$(cd "$(dirname "$0")" && pwd)"
+    if [ -f "$here/bin/sessions" ]; then SRC="$here"; fi
+    ;;
+esac
+if [ -z "$SRC" ]; then
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  curl -fsSL -o "$TMP/src.tar.gz" "https://github.com/$REPO/archive/refs/heads/$REF.tar.gz" \
+    || fail "could not download https://github.com/$REPO"
+  mkdir "$TMP/src"
+  tar -xzf "$TMP/src.tar.gz" -C "$TMP/src" --strip-components 1
+  SRC="$TMP/src"
+fi
+
+mkdir -p "$DEST" "$BIN" "$HOME/.cache/rex-claude-sessions"
+if [ "$SRC" != "$DEST" ]; then
+  for part in bin rex skill; do
+    rm -rf "${DEST:?}/$part"
+    cp -R "$SRC/$part" "$DEST/$part"
+  done
+  cp "$SRC/install.sh" "$SRC/uninstall.sh" "$SRC/README.md" "$SRC/LICENSE" "$DEST/"
+fi
+chmod +x "$DEST/bin/sessions" "$DEST/install.sh" "$DEST/uninstall.sh"
+
+if [ -L "$TARGET" ]; then
+  mv -f "$TARGET" "$TARGET.before-$MARK"
+  say "Kept your old $TARGET as $TARGET.before-$MARK"
+elif [ -e "$TARGET" ] && ! grep -q "$MARK" "$TARGET" 2>/dev/null; then
+  mv -f "$TARGET" "$TARGET.before-$MARK"
+  say "Kept your old $TARGET as $TARGET.before-$MARK"
+fi
+cat > "$TARGET" <<EOF
+#!/bin/sh
+# $MARK
+exec "$PY" "$DEST/bin/sessions" "\$@"
+EOF
+chmod +x "$TARGET"
+
+mkdir -p "$(dirname "$CONFIG")"
+if [ ! -f "$CONFIG" ] || ! grep -q "$MARK" "$CONFIG"; then
+  if [ -f "$CONFIG" ]; then cp "$CONFIG" "$CONFIG.before-$MARK"; fi
+  printf '\npcall(dofile, os.getenv("HOME") .. "/.local/share/rex-claude-sessions/rex/claude-sessions.lua") -- %s\n' "$MARK" >> "$CONFIG"
+fi
+"$REX" config reload >/dev/null 2>&1 || say "Rex did not reload its config. Run 'rex config reload' in a Rex pane."
+
+SKILL=""
+if [ -d "$CLAUDE_HOME" ] && [ "${REX_CLAUDE_SESSIONS_SKILL:-1}" != "0" ]; then
+  SKILL="$CLAUDE_HOME/skills/rex-claude-sessions"
+  mkdir -p "$SKILL"
+  cp "$DEST/skill/SKILL.md" "$SKILL/SKILL.md"
+fi
+
+say ""
+say "rex-claude-sessions is installed."
+say "  command   $TARGET"
+say "  files     $DEST"
+say "  Rex       one line added to $CONFIG"
+if [ -n "$SKILL" ]; then say "  skill     $SKILL"; fi
+say ""
+
+if [ -n "${REX_BLOCK:-}" ]; then
+  "$TARGET" dock || say "The list did not open. Run 'sessions doctor' to see why."
+  say "Click a line in the list to go to that session. Press Cmd+J for the picker."
+else
+  say "Open a pane in Rex and run: sessions dock"
+fi
+case ":$PATH:" in
+  *":$BIN:"*) ;;
+  *) say "Note: $BIN is not on your PATH. Add it, or call $TARGET by its full path." ;;
+esac
+say "To remove everything: sh $DEST/uninstall.sh"

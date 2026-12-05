@@ -1,0 +1,1021 @@
+#!/usr/bin/env python3
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+VERSION = "1.0.0"
+HOME = os.path.expanduser("~")
+CLAUDE_HOME = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+REGISTRY = os.path.join(CLAUDE_HOME, "sessions")
+PROJECTS = os.path.join(CLAUDE_HOME, "projects")
+TERMINAL = "com.superlogical.terminal"
+STATE_DIR = os.path.join(HOME, ".cache", "rex-claude-sessions")
+GO_FILE = os.path.join(STATE_DIR, "go.json")
+REX_CONFIG = os.environ.get("REX_CONFIG") or os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "rex", "init.lua")
+DEMO = os.environ.get("REX_CLAUDE_SESSIONS_DEMO")
+
+
+def find_rex():
+    bundled = os.path.join(os.environ.get("REX_BIN_DIR") or "", "rex")
+    if os.path.isfile(bundled):
+        return bundled
+    return shutil.which("rex") or os.path.join(
+        HOME,
+        "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+    )
+
+
+REX = find_rex()
+ORDER = {"needs you": 0, "error": 1, "done": 2, "working": 3, "idle": 4, "unknown": 5}
+COLOR = {"needs you": "1;33", "error": "1;31", "done": "32", "working": "36", "idle": "2", "unknown": "2"}
+MARK = {"needs you": "▲", "error": "✖", "done": "✔", "working": "●", "idle": "○", "unknown": "?"}
+
+
+class RexError(Exception):
+    pass
+
+
+def die(message, code=1):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+def rex(*args, check=True, stdin=None):
+    try:
+        r = subprocess.run([REX, *args], capture_output=True, text=True, input=stdin, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        if check:
+            raise RexError("rex %s: %s" % (" ".join(args[:2]), e))
+        return ""
+    if check and r.returncode != 0:
+        raise RexError("rex %s: %s" % (" ".join(args[:2]), r.stderr.strip()))
+    return r.stdout
+
+
+def rex_json(*args, check=True):
+    try:
+        return json.loads(rex(*args, check=check))
+    except ValueError:
+        return {}
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def registry():
+    out = {}
+    for path in glob.glob(os.path.join(REGISTRY, "*.json")):
+        try:
+            with open(path) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            continue
+        pid = d.get("pid")
+        if isinstance(pid, int) and alive(pid):
+            out[pid] = d
+    return out
+
+
+def parse_time(s):
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?$", s or "")
+    if not m:
+        return None
+    frac = (m.group(2) or "0")[:6].ljust(6, "0")
+    tz = m.group(3) or "+00:00"
+    if tz == "Z":
+        tz = "+00:00"
+    return datetime.fromisoformat("%s.%s%s" % (m.group(1), frac, tz)).timestamp()
+
+
+def age_text(seconds):
+    if seconds is None:
+        return "-"
+    if seconds < 60:
+        return "now"
+    if seconds < 3600:
+        return "%dm" % (seconds // 60)
+    if seconds < 86400:
+        return "%dh" % (seconds // 3600)
+    return "%dd" % (seconds // 86400)
+
+
+def leaves(node, out):
+    if not isinstance(node, dict):
+        return
+    if "block_id" in node:
+        out[node["block_id"]] = node.get("rect")
+    elif "split" in node:
+        leaves(node["split"].get("before"), out)
+        leaves(node["split"].get("after"), out)
+
+
+def position(rect):
+    if not rect:
+        return ""
+    x, y, w, h = rect
+    words = []
+    if h < 0.99:
+        cy = y + h / 2
+        words.append("top" if cy < 0.34 else "bottom" if cy > 0.66 else "middle")
+    if w < 0.99:
+        cx = x + w / 2
+        word = "left" if cx < 0.34 else "right" if cx > 0.66 else "middle"
+        if word not in words:
+            words.append(word)
+    return " ".join(words) or "full"
+
+
+BAR_LABEL = "Sessions"
+LAST = {"panes": [], "windows": []}
+
+
+def panes():
+    out, windows = [], []
+    for s in rex_json("ls", "--json").get("sessions", []):
+        view = rex_json("session", "inspect", s["session_id"], "--json", check=False)
+        for index, w in enumerate(view.get("windows", []), 1):
+            label = w.get("label") or ""
+            tab = {"session_id": view.get("session_id"), "window_id": w.get("window_id"), "tab": index,
+                   "labels": [], "blocks": 0, "anchor": None}
+            windows.append(tab)
+            for layer in w.get("layers", []):
+                rects = {}
+                layout = layer.get("layout") or {}
+                leaves(layout, rects)
+                if layer.get("kind") == "tiled":
+                    tab["anchor"] = (layout.get("split") or {}).get("split_id") or layout.get("block_id")
+                blocks = layer.get("blocks", [])
+                work = [rects[b["block_id"]] for b in blocks if b.get("label") != BAR_LABEL and rects.get(b["block_id"])]
+                x0 = min([r[0] for r in work] or [0])
+                y0 = min([r[1] for r in work] or [0])
+                wide = (max([r[0] + r[2] for r in work] or [1]) - x0) or 1
+                high = (max([r[1] + r[3] for r in work] or [1]) - y0) or 1
+                for b in blocks:
+                    tab["blocks"] += 1
+                    tab["labels"].append(b.get("label"))
+                    if b.get("creator_name") != TERMINAL:
+                        continue
+                    rect = rects.get(b["block_id"])
+                    scaled = [(rect[0] - x0) / wide, (rect[1] - y0) / high, rect[2] / wide, rect[3] / high] if rect else None
+                    out.append({
+                        "session_id": view.get("session_id"),
+                        "session_label": view.get("label"),
+                        "window_id": w.get("window_id"),
+                        "tab": index,
+                        "tab_label": "" if label.startswith("Window ") else label,
+                        "tab_is_active": w.get("window_id") == view.get("active_window_id"),
+                        "block_id": b["block_id"],
+                        "pane_label": b.get("label"),
+                        "position": position(scaled),
+                        "rect": rect,
+                        "tiled": layer.get("kind") == "tiled",
+                    })
+    LAST["panes"], LAST["windows"] = out, windows
+    return out
+
+
+def block_call(pane, method):
+    return rex_json("block", "call", "-s", pane["session_id"], "-b", pane["block_id"], method, check=False)
+
+
+def transcript(session_id):
+    hits = glob.glob(os.path.join(PROJECTS, "*", session_id + ".jsonl"))
+    return hits[0] if hits else None
+
+
+def detail(session_id, limit=3_000_000):
+    out = {"last_prompt": None, "last_reply": None, "last_reply_at": None}
+    path = transcript(session_id)
+    if not path:
+        return out
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - limit))
+            lines = f.read().decode("utf-8", "replace").split("\n")
+    except OSError:
+        return out
+    if size > limit:
+        lines = lines[1:]
+    for line in reversed(lines):
+        if out["last_prompt"] is not None and out["last_reply"] is not None:
+            break
+        if '"last-prompt"' not in line and '"assistant"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get("type") == "last-prompt" and out["last_prompt"] is None:
+            out["last_prompt"] = (d.get("lastPrompt") or "")[:400]
+        elif d.get("type") == "assistant" and not d.get("isSidechain") and out["last_reply"] is None:
+            content = (d.get("message") or {}).get("content") or []
+            text = "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text").strip()
+            if text:
+                out["last_reply"] = text[-1200:]
+                out["last_reply_at"] = d.get("timestamp")
+    return out
+
+
+def demo_rows():
+    with open(DEMO) as f:
+        rows = json.load(f)["sessions"]
+    now = time.time()
+    me = os.environ.get("REX_BLOCK")
+    blank = {"topic": "", "kind": None, "activity": None, "subtasks": [], "project": "", "cwd": "",
+             "claude_session_id": None, "rex": None}
+    for n, r in enumerate(rows):
+        for key, value in blank.items():
+            r.setdefault(key, value)
+        r.setdefault("pid", n)
+        seconds = r.get("age_seconds")
+        r["since"] = now - seconds if seconds is not None else None
+        r["age"] = age_text(seconds)
+        r["me"] = bool(r["rex"]) and r["rex"].get("block_id") == me
+    rows.sort(key=lambda r: (r["me"], ORDER.get(r["state"], 9), r["age_seconds"] if r["age_seconds"] is not None else 10 ** 9))
+    return rows
+
+
+def collect(with_detail=False):
+    if DEMO:
+        return demo_rows(), 0
+    reg = registry()
+    all_panes = [p for p in panes() if p["pane_label"] != BAR_LABEL]
+    me = os.environ.get("REX_BLOCK")
+    jobs = [(p, m) for p in all_panes for m in ("process", "title", "program_status")]
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(lambda j: block_call(*j), jobs))
+    info = {}
+    for (p, m), r in zip(jobs, results):
+        info.setdefault(p["block_id"], {})[m] = r
+
+    now = time.time()
+    rows, seen, other = [], set(), 0
+    for p in all_panes:
+        i = info[p["block_id"]]
+        proc = i.get("process") or {}
+        fg = proc.get("foreground") or {}
+        candidates = [fg.get("pid"), (proc.get("child") or {}).get("pid")] + [a.get("pid") for a in proc.get("ancestors") or []]
+        pid = next((c for c in candidates if c in reg), None)
+        if pid is None and fg.get("argv0") != "claude":
+            other += 1
+            continue
+        entry = reg.get(pid, {})
+        pid = pid or fg.get("pid")
+        seen.add(pid)
+        records = (i.get("program_status") or {}).get("records") or []
+        root = next((r for r in records if not r.get("id")), None)
+        children = [r for r in records if r.get("id")]
+        blocked = [r for r in ([root] if root else []) + children if r.get("state") == "blocked"]
+        if blocked:
+            state, kind, msg = "needs you", blocked[0].get("kind"), blocked[0].get("msg") or blocked[0].get("title")
+        elif root:
+            state, kind, msg = root.get("state", "unknown"), None, root.get("msg")
+        else:
+            state, kind, msg = {"busy": "working", "idle": "idle"}.get(entry.get("status"), "unknown"), None, None
+        since = parse_time(root.get("updated_at")) if root else None
+        if since is None and entry.get("statusUpdatedAt"):
+            since = entry["statusUpdatedAt"] / 1000
+        cwd = entry.get("cwd") or fg.get("cwd") or ""
+        rows.append({
+            "name": entry.get("name") or "claude-%s" % pid,
+            "topic": (i.get("title") or {}).get("title") or "",
+            "state": state,
+            "kind": kind,
+            "activity": msg,
+            "age": age_text(now - since if since else None),
+            "age_seconds": int(now - since) if since else None,
+            "since": since,
+            "subtasks": [c.get("title") or c.get("id") for c in children if c.get("state") == "working"],
+            "project": os.path.basename(cwd),
+            "cwd": cwd,
+            "pid": pid,
+            "claude_session_id": entry.get("sessionId"),
+            "me": p["block_id"] == me,
+            "rex": p,
+        })
+    for pid, entry in reg.items():
+        if pid in seen:
+            continue
+        since = entry.get("statusUpdatedAt")
+        rows.append({
+            "name": entry.get("name") or "claude-%s" % pid,
+            "topic": "",
+            "state": {"busy": "working", "idle": "idle", "waiting": "needs you"}.get(entry.get("status"), "unknown"),
+            "kind": None,
+            "activity": None,
+            "age": age_text(now - since / 1000 if since else None),
+            "age_seconds": int(now - since / 1000) if since else None,
+            "since": since / 1000 if since else None,
+            "subtasks": [],
+            "project": os.path.basename(entry.get("cwd") or ""),
+            "cwd": entry.get("cwd") or "",
+            "pid": pid,
+            "claude_session_id": entry.get("sessionId"),
+            "me": False,
+            "rex": None,
+        })
+    rows.sort(key=lambda r: (r["me"], ORDER.get(r["state"], 9), r["age_seconds"] if r["age_seconds"] is not None else 10 ** 9))
+    if with_detail:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            details = list(pool.map(lambda r: detail(r["claude_session_id"]) if r["claude_session_id"] else {}, rows))
+        for r, d in zip(rows, details):
+            r.update(d)
+    return rows, other
+
+
+def where(row):
+    p = row["rex"]
+    if not p:
+        return "outside Rex"
+    tab = "%d %s" % (p["tab"], p["tab_label"]) if p["tab_label"] else str(p["tab"])
+    return "%s · %s" % (tab, p["position"]) if p["position"] not in ("", "full") else tab
+
+
+def clip(text, width):
+    text = " ".join((text or "").split())
+    return text if len(text) <= width else text[: max(0, width - 1)] + "…"
+
+
+def table(rows, other):
+    color = sys.stdout.isatty()
+    width = shutil.get_terminal_size((120, 24)).columns
+    cols = [("STATE", 11), ("AGE", 4), ("TAB · PANE", max([10] + [len(where(r)) for r in rows])), ("SESSION", max([7] + [len(r["name"]) for r in rows]))]
+    head = "  ".join(n.ljust(w) for n, w in cols) + "  TOPIC"
+    print("\033[1m%s\033[0m" % head if color else head)
+    used = sum(w for _, w in cols) + 2 * len(cols)
+    for r in rows:
+        topic = r["topic"] or r["project"]
+        if r["subtasks"]:
+            topic += "  (%d sub-task%s)" % (len(r["subtasks"]), "" if len(r["subtasks"]) == 1 else "s")
+        if r["state"] == "needs you" and r["kind"]:
+            topic += "  [%s]" % r["kind"]
+        if r["me"]:
+            topic += "  (this pane)"
+        state = "%s %s" % (MARK.get(r["state"], "?"), r["state"])
+        cells = [state.ljust(cols[0][1]), r["age"].ljust(cols[1][1]), where(r).ljust(cols[2][1]), r["name"].ljust(cols[3][1])]
+        if color:
+            cells[0] = "\033[%sm%s\033[0m" % (COLOR.get(r["state"], "0"), cells[0])
+        print("  ".join(cells) + "  " + clip(topic, max(20, width - used)))
+    if other:
+        print("\n%d other pane%s without Claude." % (other, "" if other == 1 else "s"))
+
+
+def find(rows, ref):
+    ref_l = ref.lower()
+    exact = [r for r in rows if r["name"].lower() == ref_l]
+    if len(exact) == 1:
+        return exact[0]
+    hits = [r for r in rows if ref_l in r["name"].lower() or ref_l in r["topic"].lower()
+            or (r["rex"] and r["rex"]["block_id"].endswith(ref_l))]
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        die("No session matches '%s'. Run `sessions` to see the names." % ref, 2)
+    die("'%s' matches %d sessions: %s. Use the full session name." % (ref, len(hits), ", ".join(h["name"] for h in hits)), 2)
+
+
+def need_pane(row):
+    if not row["rex"]:
+        die("%s does not run in a Rex pane." % row["name"], 2)
+    return row["rex"]
+
+
+def screen(row, lines):
+    p = need_pane(row)
+    text = rex("capture", "-s", p["session_id"], "-b", p["block_id"], "--trim")
+    kept = [l.rstrip() for l in text.split("\n")]
+    return "\n".join(kept[-lines:])
+
+
+def is_dim(params):
+    codes = [c for c in params.split(";")]
+    i = 0
+    while i < len(codes):
+        if codes[i] in ("38", "48", "58"):
+            i += 5 if codes[i + 1:i + 2] == ["2"] else 3
+            continue
+        if codes[i] == "2":
+            return True
+        i += 1
+    return False
+
+
+def unsent_text(row):
+    p = need_pane(row)
+    raw = rex("capture", "-s", p["session_id"], "-b", p["block_id"], "--trim", "--format=vt")
+    for line in reversed(raw.replace("\r", "").split("\n")[-14:]):
+        if "❯" not in line:
+            continue
+        typed, dim = "", False
+        for part in re.split(r"(\x1b\[[0-9;?]*[A-Za-z])", line.split("❯", 1)[1]):
+            m = re.match(r"\x1b\[([0-9;]*)m$", part)
+            gap = re.match(r"\x1b\[(\d*)C$", part)
+            if m:
+                dim = is_dim(m.group(1))
+            elif gap and not dim:
+                typed += " " * int(gap.group(1) or 1)
+            elif not part.startswith("\x1b") and not dim:
+                typed += part
+        return typed.replace("\xa0", " ").strip()
+    return None
+
+
+def press(pane, key):
+    rex("send-key", "-s", pane["session_id"], "-b", pane["block_id"], key)
+
+
+def my_rex_session():
+    mine = os.environ.get("REX_BLOCK")
+    if not mine:
+        return None
+    return rex_json("whoami", "--json", check=False).get("session_id")
+
+
+def focus_pane(p, home=None):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(GO_FILE, "w") as f:
+            json.dump({"session_id": p["session_id"], "window_id": p["window_id"], "block_id": p["block_id"]}, f)
+        r = subprocess.run(["osascript", "-e", 'tell application "Rex" to perform "claude_go"'],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            return None
+        problem = r.stderr.strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        problem = str(e)
+    rex("focus", "-s", p["session_id"], p["block_id"])
+    return "Rex did not switch tabs: %s" % clip(problem, 120)
+
+
+def cmd_go(args):
+    rows, _ = collect()
+    row = find(rows, args.session)
+    p = need_pane(row)
+    problem = focus_pane(p, my_rex_session())
+    if problem:
+        print("Focused the pane, but %s" % problem)
+        return
+    print("Focused %s (%s) in tab %s." % (row["name"], row["topic"], where(row)))
+
+
+def cmd_show(args):
+    rows, _ = collect()
+    row = find(rows, args.session)
+    print("# %s · %s · %s %s · tab %s" % (row["name"], row["topic"], row["state"], row["age"], where(row)))
+    print(screen(row, args.lines))
+
+
+def guard(row, force, action):
+    if row["me"]:
+        die("%s is this pane. Refusing to %s it." % (row["name"], action), 2)
+    if force:
+        return
+    if row["state"] == "needs you":
+        die("%s waits for an answer (%s). Look first with `sessions show %s`. Add --force to %s anyway."
+            % (row["name"], row["kind"] or "blocked", row["name"], action), 3)
+    pending = unsent_text(row)
+    if pending is None:
+        die("No prompt box found on the screen of %s. Look first with `sessions show %s`. Add --force to %s anyway."
+            % (row["name"], row["name"], action), 3)
+    if pending:
+        die("The prompt box of %s already holds unsent text: \"%s\". Add --force to %s anyway."
+            % (row["name"], clip(pending, 80), action), 3)
+
+
+def cmd_tell(args):
+    rows, _ = collect()
+    row = find(rows, args.session)
+    p = need_pane(row)
+    text = " ".join(args.text).strip() if args.text else sys.stdin.read().strip()
+    if not text:
+        die("No text to send.", 2)
+    guard(row, args.force, "type into")
+    lines = text.split("\n")
+    for n, line in enumerate(lines):
+        if line:
+            rex("send", "-s", p["session_id"], "-b", p["block_id"], line)
+        if n < len(lines) - 1:
+            press(p, "ctrl+j")
+    time.sleep(0.3)
+    press(p, "enter")
+    note = " It was %s, so the message is queued until the current turn ends." % row["state"] if row["state"] == "working" else ""
+    print("Typed into %s (%s) and pressed Enter.%s" % (row["name"], row["topic"], note))
+
+
+def cmd_close(args):
+    rows, _ = collect()
+    row = find(rows, args.session)
+    p = need_pane(row)
+    if row["me"]:
+        die("%s is this pane. Refusing to close it." % row["name"], 2)
+    if row["state"] == "working" and not args.force:
+        die("%s is working. Add --force to close it anyway." % row["name"], 3)
+    guard(row, args.force, "close")
+    resume = "cd %s && claude --resume %s" % (row["cwd"], row["claude_session_id"]) if row["claude_session_id"] else None
+    if not args.force:
+        rex("send", "-s", p["session_id"], "-b", p["block_id"], "/exit")
+        time.sleep(0.3)
+        press(p, "enter")
+        deadline = time.time() + 20
+        while time.time() < deadline and alive(row["pid"]):
+            time.sleep(0.5)
+        if alive(row["pid"]):
+            die("%s did not exit within 20 seconds. The pane is still open." % row["name"], 4)
+    rex("block", "close", "-s", p["session_id"], p["block_id"])
+    print("Closed %s (%s)." % (row["name"], row["topic"]))
+    if resume:
+        print("To bring it back: %s" % resume)
+
+
+def cmd_label(args):
+    rows, _ = collect()
+    changed = 0
+    for row in rows:
+        p = row["rex"]
+        if not p:
+            continue
+        label = "shell" if args.reset else clip(row["topic"] or row["name"], 40)
+        if label and label != p["pane_label"]:
+            rex("block", "rename", "-s", p["session_id"], p["block_id"], label)
+            changed += 1
+    print("%d pane label%s updated." % (changed, "" if changed == 1 else "s"))
+
+
+GROUPS = {"needs you": "NEEDS YOU", "error": "FAILED", "done": "DONE, NOT READ YET", "working": "WORKING", "idle": "IDLE", "unknown": "UNKNOWN"}
+SELF = os.path.join(HOME, ".local", "bin", "sessions")
+if not os.path.exists(SELF):
+    SELF = os.path.abspath(__file__)
+PANEL_COLS = 67
+PANEL_ROWS = 20
+CELL = 46
+
+
+def window_cells():
+    sized = [p for p in LAST["panes"] if p.get("rect")]
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        sizes = list(pool.map(lambda p: block_call(p, "size"), sized))
+    cells = {}
+    for p, s in zip(sized, sizes):
+        w, h = p["rect"][2], p["rect"][3]
+        if not s.get("desired") or not s.get("rows") or w <= 0 or h <= 0:
+            continue
+        cols, rows = cells.get(p["session_id"], (0, 0))
+        cells[p["session_id"]] = (max(cols, s["columns"] / w), max(rows, s["rows"] / h))
+    return cells
+
+
+def dock(only=None):
+    rows, _ = collect()
+    windows, everything = list(LAST["windows"]), list(LAST["panes"])
+    cells = window_cells()
+    want = min(32, max(PANEL_ROWS, len(rows) + 8))
+    made = 0
+    for w in windows:
+        if only and w["window_id"] not in only:
+            continue
+        if BAR_LABEL in w["labels"]:
+            continue
+        tiled = [p for p in everything if p["window_id"] == w["window_id"] and p["tiled"] and p.get("rect")]
+        if not tiled:
+            continue
+        anchor = min(tiled, key=lambda p: (-round(p["rect"][0] + p["rect"][2], 3), p["rect"][1]))
+        cols, total = cells.get(w["session_id"], (210, 56))
+        pane_cols, pane_rows = cols * anchor["rect"][2], total * anchor["rect"][3]
+        if pane_cols <= PANEL_COLS * 1.5:
+            split = {"direction": "vertical", "side": "before", "ratio": min(0.6, (want + 0.6) / max(pane_rows, 1))}
+        else:
+            split = {"direction": "horizontal", "side": "after", "ratio": max(0.3, 1 - (PANEL_COLS + 1) / pane_cols)}
+        split["ratio"] = round(split["ratio"], 4)
+        split.update({
+            "anchor_id": anchor["block_id"], "focus": False,
+            "layout": {"block": {"flavor": TERMINAL + ".shell", "label": BAR_LABEL,
+                                 "options": {"command": [SELF, "ui", "--docked"]}}},
+        })
+        rex("api", "call", "-s", w["session_id"], "session.new_split", json.dumps(split))
+        made += 1
+    return made
+
+
+def cmd_dock(args):
+    made = dock()
+    if made:
+        print("Added the sessions list to %d tab%s." % (made, "" if made == 1 else "s"))
+    else:
+        print("Every tab already has the sessions list.")
+
+
+def cmd_undock(args):
+    panes()
+    bars = [p for p in LAST["panes"] if p["pane_label"] == BAR_LABEL]
+    for p in bars:
+        rex("block", "close", "-s", p["session_id"], p["block_id"], check=False)
+    print("Closed %d sessions list%s." % (len(bars), "" if len(bars) == 1 else "s"))
+
+
+def cmd_ui(args):
+    import select
+    import signal
+    import tempfile
+    import termios
+    import threading
+    import tty
+
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        die("`sessions ui` needs a terminal.", 2)
+
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    lock = threading.Lock()
+    dirty, redraw, stop = threading.Event(), threading.Event(), threading.Event()
+    state = {"rows": [], "selected": None, "note": "", "problem": "", "hit": {}, "loaded": False}
+    listeners = {}
+    home = my_rex_session()
+    me = os.environ.get("REX_BLOCK")
+    docked = getattr(args, "docked", False)
+
+    fitted = {"done": False}
+
+    def row_key(r):
+        return r["rex"]["block_id"] if r["rex"] else "pid:%s" % r["pid"]
+
+    def fit():
+        if fitted["done"] or not (docked and me and home):
+            return
+        size = rex_json("block", "call", "-s", home, "-b", me, "size", check=False)
+        if not size.get("desired"):
+            return
+        fitted["done"] = True
+        found = []
+
+        def walk(node):
+            split = (node or {}).get("split")
+            if not split or found:
+                return
+            for side, other in (("before", "after"), ("after", "before")):
+                if (split.get(side) or {}).get("block_id") == me:
+                    found.append((split, side, other))
+                    return
+            walk(split.get("before"))
+            walk(split.get("after"))
+
+        for w in rex_json("session", "inspect", home, "--json", check=False).get("windows", []):
+            for layer in w.get("layers", []):
+                walk(layer.get("layout"))
+        if not found:
+            return
+        split, side, other = found[0]
+        beyond = {}
+        leaves(split.get(other), beyond)
+        if not beyond:
+            return
+        neighbour = next(iter(beyond))
+        ratio = split.get("ratio") or 0.5
+        with lock:
+            count = len(state["rows"])
+        if split.get("direction") == "vertical" and side == "before":
+            want, have = min(32, max(PANEL_ROWS, count + 8)), size["rows"]
+            new, pair = ratio * (want + 0.5) / have, (me, neighbour)
+        elif split.get("direction") == "horizontal" and side == "after":
+            want, have = PANEL_COLS, size["columns"]
+            new, pair = 1 - (1 - ratio) * (want + 0.5) / have, (neighbour, me)
+        else:
+            return
+        if abs(have - want) < 2:
+            return
+        rex("api", "call", "-s", home, "session.resize_pane", json.dumps({
+            "direction": split["direction"], "before_block_id": pair[0], "after_block_id": pair[1],
+            "ratio": round(min(0.9, max(0.05, new)), 4)}), check=False)
+
+    def follow(window_id):
+        time.sleep(1.2)
+        folder = os.path.join(tempfile.gettempdir(), "sessions-bar")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            os.close(os.open(os.path.join(folder, window_id.replace(":", "_")), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except OSError:
+            return
+        try:
+            dock({window_id})
+        except Exception:
+            pass
+
+    def listen(session_id):
+        try:
+            proc = subprocess.Popen([REX, "events", "-s", session_id, "--json"], stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            return
+        listeners[session_id] = proc
+        for line in proc.stdout:
+            if '"client_connected"' in line or '"client_disconnected"' in line or '"client_connection_changed"' in line:
+                continue
+            if docked and not DEMO and '"window_created"' in line:
+                try:
+                    window_id = json.loads(line)["payload"]["event"]["payload"]["window_id"]
+                except (ValueError, KeyError, TypeError):
+                    window_id = None
+                if window_id:
+                    threading.Thread(target=follow, args=(window_id,), daemon=True).start()
+            dirty.set()
+        listeners.pop(session_id, None)
+
+    def refresher():
+        while not stop.is_set():
+            dirty.wait(timeout=30)
+            dirty.clear()
+            if stop.is_set():
+                break
+            try:
+                rows, _ = collect()
+                problem = ""
+            except RexError as e:
+                rows, problem = None, str(e)
+            except Exception as e:
+                rows, problem = None, "refresh failed: %s" % e
+            with lock:
+                if rows is not None:
+                    state["rows"] = rows
+                state["problem"], state["loaded"] = problem, True
+            try:
+                fit()
+            except Exception:
+                pass
+            if docked and me and rows is not None:
+                mine = next((p for p in LAST["panes"] if p["block_id"] == me), None)
+                tab = next((w for w in LAST["windows"] if mine and w["window_id"] == mine["window_id"]), None)
+                if tab and tab["blocks"] <= 1:
+                    stop.set()
+            for sid in ({r["rex"]["session_id"] for r in rows or [] if r["rex"]} | ({home} if home else set())):
+                if sid not in listeners:
+                    listeners[sid] = None
+                    threading.Thread(target=listen, args=(sid,), daemon=True).start()
+            redraw.set()
+            stop.wait(1.5)
+
+    def draw():
+        cols, height = shutil.get_terminal_size((80, 24))
+        now = time.time()
+        with lock:
+            rows = list(state["rows"])
+            selected, note, problem, loaded = state["selected"], state["note"], state["problem"], state["loaded"]
+
+        def age(r):
+            return age_text(now - r["since"]) if r.get("since") else "-"
+
+        def grid():
+            if not rows:
+                return [("\033[2m %s\033[0m" % ("no Claude sessions" if loaded else "loading…"), [])]
+            per_line = max(1, cols // CELL)
+            while per_line < len(rows) and -(-len(rows) // per_line) > height:
+                per_line += 1
+            width = max(12, cols // per_line)
+            lines = []
+            for start in range(0, len(rows), per_line):
+                text, spans, x = "", [], 1
+                for r in rows[start:start + per_line]:
+                    key, tail = row_key(r), age(r)
+                    topic = clip(r["topic"] or r["name"], max(4, width - 7 - len(tail)))
+                    style = "7" if key == selected else "1;33;4" if r["state"] == "needs you" else "4"
+                    text += " \033[%sm%s\033[0m \033[%sm%s\033[0m\033[2m  %s\033[0m%s" % (
+                        COLOR.get(r["state"], "0"), MARK.get(r["state"], "?"), style, topic, tail,
+                        " " * max(0, width - 5 - len(topic) - len(tail)))
+                    spans.append((x, x + width - 1, key))
+                    x += width
+                lines.append((text, spans))
+            return lines
+
+        def listing():
+            lines = [("\033[1m Claude sessions\033[0m\033[2m · %d open · %s\033[0m" % (len(rows), time.strftime("%H:%M")), [])]
+            if not loaded:
+                lines.append(("\033[2m loading…\033[0m", []))
+            group = None
+            for n, r in enumerate(rows):
+                if r["state"] != group:
+                    group = r["state"]
+                    lines.append((" \033[%sm%s\033[0m" % (COLOR.get(group, "0"), GROUPS.get(group, group.upper())), []))
+                key = row_key(r)
+                number = ("%d" % (n + 1)) if n < 9 else " "
+                tail = age(r)
+                if r["state"] == "needs you" and r["kind"]:
+                    tail = "%s · %s" % (r["kind"], tail)
+                topic = clip(r["topic"] or r["name"], max(10, cols - 8 - len(tail)))
+                style = "7;4" if key == selected else "4"
+                lines.append((" \033[2m%s\033[0m \033[%sm%s\033[0m \033[%sm%s\033[0m\033[2m  %s\033[0m"
+                              % (number, COLOR.get(r["state"], "0"), MARK.get(r["state"], "?"), style, topic, tail),
+                              [(1, cols, key)]))
+            return lines
+
+        compact = height <= 6
+        if compact:
+            lines, body = grid(), height
+        else:
+            lines, body = listing(), max(1, height - 2)
+        top = 0
+        picked = [i for i, (_, spans) in enumerate(lines) if any(k == selected for _, _, k in spans)]
+        if picked and picked[-1] >= body:
+            top = picked[-1] - body + 1
+        view = lines[top:top + body]
+        out, hit = ["\033[H"], {}
+        for y, (text, spans) in enumerate(view, 1):
+            out.append(text + "\033[K" + ("\r\n" if y < height else ""))
+            if spans:
+                hit[y] = spans
+        out.append("\033[J")
+        if problem or not compact:
+            footer = problem or note or "click a line · ↑↓ Enter · 1-9 · r refresh · q quit"
+            out.append("\033[%d;1H\033[%sm %s\033[0m\033[K" % (height, "31" if problem else "2", clip(footer, max(10, cols - 2))))
+        with lock:
+            state["hit"] = hit
+        sys.stdout.write("".join(out))
+        sys.stdout.flush()
+
+    def keys():
+        with lock:
+            return [row_key(r) for r in state["rows"]]
+
+    def go(key):
+        with lock:
+            row = next((r for r in state["rows"] if row_key(r) == key), None)
+            state["selected"] = key
+        if row is None:
+            return
+        if not row["rex"]:
+            note = "%s runs outside Rex. No pane to go to." % row["name"]
+        else:
+            try:
+                note = focus_pane(row["rex"], home) or "→ %s · %s" % (row["name"], row["topic"])
+            except RexError as e:
+                note = str(e)
+        with lock:
+            state["note"] = note
+        redraw.set()
+
+    def move(step):
+        order = keys()
+        if not order:
+            return
+        with lock:
+            current = state["selected"]
+            index = order.index(current) + step if current in order else (0 if step > 0 else len(order) - 1)
+            state["selected"] = order[max(0, min(len(order) - 1, index))]
+        redraw.set()
+
+    def handle(data):
+        for token in re.findall(r"\x1b\[<\d+;\d+;\d+[Mm]|\x1b\[[A-D]|\x1bO[A-D]|.", data, re.S):
+            mouse = re.match(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])", token)
+            if mouse:
+                button, x, y = int(mouse.group(1)), int(mouse.group(2)), int(mouse.group(3))
+                if button & 64:
+                    move(1 if button & 1 else -1)
+                elif mouse.group(4) == "M" and button & 3 == 0 and not button & 32:
+                    with lock:
+                        key = next((k for x0, x1, k in state["hit"].get(y, []) if x0 <= x <= x1), None)
+                    if key:
+                        go(key)
+            elif token in ("\x1b[A", "\x1bOA", "\x1b[D", "\x1bOD", "k", "h"):
+                move(-1)
+            elif token in ("\x1b[B", "\x1bOB", "\x1b[C", "\x1bOC", "j", "l"):
+                move(1)
+            elif token in ("\r", "\n"):
+                with lock:
+                    key = state["selected"]
+                if key:
+                    go(key)
+            elif token.isdigit() and token != "0":
+                order = keys()
+                if int(token) <= len(order):
+                    go(order[int(token) - 1])
+            elif token == "r":
+                with lock:
+                    state["note"] = ""
+                dirty.set()
+            elif token in ("q", "\x03"):
+                stop.set()
+
+    signal.signal(signal.SIGWINCH, lambda *_: (redraw.set(), fitted["done"] or dirty.set()))
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGHUP, lambda *_: stop.set())
+    threading.Thread(target=refresher, daemon=True).start()
+    dirty.set()
+    try:
+        tty.setcbreak(fd)
+        sys.stdout.write("\033[?1049h\033[?25l\033[?1000h\033[?1006h\033[2J")
+        last = 0
+        while not stop.is_set():
+            if redraw.is_set() or time.time() - last > 20:
+                redraw.clear()
+                draw()
+                last = time.time()
+            ready, _, _ = select.select([fd], [], [], 0.2)
+            if ready:
+                handle(os.read(fd, 4096).decode("utf-8", "ignore"))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        dirty.set()
+        for proc in list(listeners.values()):
+            if proc is not None:
+                proc.terminate()
+        sys.stdout.write("\033[?1006l\033[?1000l\033[?25h\033[?1049l")
+        sys.stdout.flush()
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+
+
+def cmd_doctor(args):
+    checks = []
+
+    def check(name, ok, hint=""):
+        checks.append(ok)
+        print("%s  %s%s" % ("ok     " if ok else "PROBLEM", name, "" if ok or not hint else "\n         " + hint))
+
+    check("macOS", sys.platform == "darwin", "The jump to a session uses AppleScript, so it needs a Mac.")
+    check("rex command: %s" % REX, os.path.isfile(REX), "Install Rex from https://rex.superlogical.com and open it once.")
+    who = rex_json("whoami", "--json", check=False)
+    check("Rex server answers", bool(who), "Open the Rex app, then run this again.")
+    check("this shell runs in a Rex pane", bool(os.environ.get("REX_BLOCK")), "Run `sessions` from a pane in Rex.")
+    try:
+        with open(REX_CONFIG) as f:
+            loaded = "rex-claude-sessions" in f.read()
+    except OSError:
+        loaded = False
+    check("Rex config loads claude-sessions.lua: %s" % REX_CONFIG, loaded, "Run the installer again. It adds one line to that file.")
+    listed = rex("actions", check=False)
+    check("Rex knows the claude_go action", "claude_go" in listed, "Run `rex config reload`, then `rex config check`.")
+    check("Claude Code session folder: %s" % REGISTRY, os.path.isdir(REGISTRY), "Start Claude Code once. Set CLAUDE_CONFIG_DIR if you moved its folder.")
+    check("`sessions` is on your PATH", bool(shutil.which("sessions")), "Add ~/.local/bin to your PATH.")
+    if all(checks):
+        rows, other = collect()
+        print("\n%d Claude Code session%s found, %d other pane%s." % (len(rows), "" if len(rows) == 1 else "s", other, "" if other == 1 else "s"))
+    sys.exit(0 if all(checks) else 1)
+
+
+def cmd_list(args):
+    rows, other = collect(with_detail=getattr(args, "detail", False))
+    if getattr(args, "json", False):
+        json.dump({"generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                   "sessions": rows, "other_panes": other}, sys.stdout, ensure_ascii=False, indent=1)
+        print()
+    else:
+        table(rows, other)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="sessions", description="One list of every running Claude Code session in Rex, with actions.")
+    ap.add_argument("--version", action="version", version="rex-claude-sessions %s" % VERSION)
+    ap.add_argument("--json", action="store_true", help="print JSON")
+    ap.add_argument("--detail", action="store_true", help="with --json: add the last prompt and the end of the last reply")
+    ap.set_defaults(func=cmd_list)
+    sub = ap.add_subparsers(dest="command")
+    go = sub.add_parser("go", help="switch Rex to a session")
+    go.add_argument("session")
+    go.set_defaults(func=cmd_go)
+    show = sub.add_parser("show", help="print the end of a session's screen")
+    show.add_argument("session")
+    show.add_argument("-n", "--lines", type=int, default=40)
+    show.set_defaults(func=cmd_show)
+    tell = sub.add_parser("tell", help="type text into a session's prompt and press Enter")
+    tell.add_argument("session")
+    tell.add_argument("text", nargs="*", help="the text; read from stdin when omitted")
+    tell.add_argument("--force", action="store_true")
+    tell.set_defaults(func=cmd_tell)
+    close = sub.add_parser("close", help="exit a session and close its pane")
+    close.add_argument("session")
+    close.add_argument("--force", action="store_true")
+    close.set_defaults(func=cmd_close)
+    label = sub.add_parser("label", help="set each Claude pane's label to its topic")
+    label.add_argument("--reset", action="store_true", help="set the labels back to 'shell'")
+    label.set_defaults(func=cmd_label)
+    ui = sub.add_parser("ui", help="live list of sessions; click a line to go to that session")
+    ui.add_argument("--docked", action="store_true", help=argparse.SUPPRESS)
+    ui.set_defaults(func=cmd_ui)
+    sub.add_parser("dock", help="put the compact sessions list in every tab").set_defaults(func=cmd_dock)
+    sub.add_parser("undock", help="close the sessions list in every tab").set_defaults(func=cmd_undock)
+    sub.add_parser("doctor", help="check the installation").set_defaults(func=cmd_doctor)
+    args = ap.parse_args()
+    try:
+        args.func(args)
+    except RexError as e:
+        die(str(e))
+
+
+if __name__ == "__main__":
+    main()
