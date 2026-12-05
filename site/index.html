@@ -165,7 +165,7 @@
 
 <div class="wide">
   <div class="stage">
-    <video id="demo" autoplay muted loop playsinline poster="/assets/poster.jpg" aria-label="A click on a line in the sessions list switches Rex to the tab of that session.">
+    <video id="demo" autoplay muted loop playsinline poster="/assets/poster.jpg" aria-label="The view zooms into the sessions list. A click on a line switches Rex to the tab of that session.">
       <source src="/assets/demo.mp4" type="video/mp4">
     </video>
   </div>
@@ -185,9 +185,10 @@
             <li><span class="mark done">✔</span>done, and you have not read it yet</li>
             <li><span class="mark work">●</span>working</li>
             <li><span class="mark idle">○</span>idle</li>
+            <li><span class="mark">🚢</span>has a commit that is not pushed yet</li>
           </ul>
         </div>
-        <div class="thumb"><img src="/assets/list.png" alt="The sessions list: eight Claude Code sessions grouped under Needs you, Done, Working and Idle." loading="lazy"></div>
+        <div class="thumb"><img src="/assets/list.png" alt="The sessions list: eight Claude Code sessions grouped under Needs you, Done, Working and Idle. One done session has the ship mark." loading="lazy"></div>
       </div>
       <div class="row">
         <h3>Click to go there</h3>
@@ -230,6 +231,7 @@
       <div><dt>~/.local/bin/sessions</dt><dd>The command.</dd></div>
       <div><dt>~/.config/rex/init.lua</dt><dd>One line at the end, which loads the picker and the jump.</dd></div>
       <div><dt>~/.claude/skills/rex-claude-sessions</dt><dd>The skill.</dd></div>
+      <div><dt>~/.claude/settings.json</dt><dd>One hook after Bash commands. It notes each commit that a session makes, for the ship mark.</dd></div>
     </dl>
 
     <h3 class="sub-h">Remove it</h3>
