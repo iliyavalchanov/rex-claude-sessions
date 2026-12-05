@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>rex-claude-sessions: every Claude Code session in one list</title>
-<meta name="description" content="A small pane for the Rex terminal. It lists every running Claude Code session with its state. Click a line and Rex takes you to that session, in any tab.">
-<meta property="og:title" content="Every Claude Code session in one list">
-<meta property="og:description" content="A small pane for the Rex terminal. Click a line and Rex takes you to that session, in any tab. Open source, one command to install.">
+<title>rex-claude-sessions: which Claude Code session is waiting for you?</title>
+<meta name="description" content="One list, in every tab of the Rex terminal. It shows the Claude Code session that needs you, the ones that are done and the ones still working. Click a line and you are there.">
+<meta property="og:title" content="Which Claude Code session is waiting for you right now?">
+<meta property="og:description" content="One list, in every Rex tab. It shows the session that needs you. Click a line and you are there. Open source, one command to install.">
 <meta property="og:image" content="https://rex.iliya.ai/assets/og.png">
 <meta property="og:url" content="https://rex.iliya.ai">
 <meta property="og:type" content="website">
@@ -154,8 +154,8 @@
 
 <div class="col hero">
   <p class="eyebrow">For the Rex terminal · Open source</p>
-  <h1>Every Claude Code session in one list.</h1>
-  <p class="sub">A small pane for the <a href="https://rex.superlogical.com">Rex</a> terminal. It shows each running Claude Code session and its state. Click a line and Rex takes you to that session, in any tab.</p>
+  <h1>Which Claude Code session is waiting for you right now?</h1>
+  <p class="sub">One list, in every <a href="https://rex.superlogical.com">Rex</a> tab. It shows the session that needs you, the ones that are done and the ones still working. Click a line and you are there.</p>
   <div class="install">
     <div class="cmd"><span class="prompt">$</span><span id="cmd-text">curl -fsSL https://rex.iliya.ai/install.sh | sh</span></div>
     <button class="btn" data-copy="cmd-text">Copy</button>
@@ -174,12 +174,19 @@
 
 <div class="col">
   <section>
+    <h2>Why I built this</h2>
+    <p>I keep about 10 Claude Code sessions open. Some write code. Others write a pitch deck or read a contract.</p>
+    <p>I work in one at a time. The others run in tabs I do not look at, and with that many tabs I lost the overview. Which session waits for my answer? Which one is done?</p>
+    <p>So I built this list. You can keep 100 sessions open. You just need a good overview.</p>
+  </section>
+
+  <section>
     <h2>What you get</h2>
     <div class="rows">
       <div class="row pic">
         <div>
-          <h3>The list, in every tab</h3>
-          <p>A compact pane sits above your top-right pane. It has one line per session, grouped by state, and it updates when a session changes state. A new tab gets its own list.</p>
+          <h3>A list that moves with you</h3>
+          <p>A compact pane sits above your top-right pane, in every tab. It has one line per session, grouped by state, and it updates when a session changes state. Open a new tab and the list comes along.</p>
           <ul class="legend">
             <li><span class="mark needs">▲</span>needs you: a permission, a question or a login</li>
             <li><span class="mark done">✔</span>done, and you have not read it yet</li>
@@ -191,20 +198,24 @@
         <div class="thumb"><img src="/assets/list.png" alt="The sessions list: eight Claude Code sessions grouped under Needs you, Done, Working and Idle. One done session has the ship mark." loading="lazy"></div>
       </div>
       <div class="row">
-        <h3>Click to go there</h3>
-        <p>A click on a line switches Rex to that session's tab and focuses its pane. The arrow keys and Enter do the same.</p>
+        <h3>One click and you are there</h3>
+        <p>Click a line. Rex switches to that session's tab and puts the cursor in its pane. The arrow keys with Enter do the same, and so do the keys 1 to 9.</p>
       </div>
       <div class="row">
-        <h3>Cmd+J picker</h3>
-        <p>Press Cmd+J anywhere in Rex. Type a few letters of a session's topic and press Enter.</p>
+        <h3>See what is ready to ship</h3>
+        <p>A session that made a commit and did not push it shows 🚢 while it rests. So you see which sessions wait for your word to ship.</p>
       </div>
       <div class="row">
-        <h3>A skill for Claude Code</h3>
-        <p>Ask any session "what waits for me?" and it reports on the others. It can pass your instruction to another session or close one. Those two actions go through Claude Code's normal permission prompt.</p>
+        <h3>Cmd+J from anywhere</h3>
+        <p>Keep your hands on the keyboard. Press Cmd+J in any pane, type a few letters of a session's topic and press Enter.</p>
       </div>
       <div class="row">
-        <h3>A plain command</h3>
-        <p><code>sessions</code> prints the same list as a table, and <code>sessions --json</code> gives it to your own scripts.</p>
+        <h3>Ask "what waits for me?"</h3>
+        <p>Any session can report on all the others. It can also pass your instruction to another session, or close one. Those two actions go through Claude Code's normal permission prompt.</p>
+      </div>
+      <div class="row">
+        <h3>A command for your scripts</h3>
+        <p><code>sessions</code> prints the same list as a table. <code>sessions --json</code> gives it to your own scripts.</p>
       </div>
     </div>
   </section>
