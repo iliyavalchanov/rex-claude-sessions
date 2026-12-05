@@ -34,6 +34,7 @@ ROWS = {
     "changelog": ("api-c4", "idle", None, 2 * 3600),
     "german": ("docs-08", "idle", None, 9 * 3600),
 }
+SHIP = {"flaky": "fix/cart-fixture"}
 
 
 def rex(*args):
@@ -76,6 +77,7 @@ def up():
         for key, block, place in zip(keys, blocks, places):
             name, state, kind, seconds = ROWS[key]
             rows.append({"name": name, "topic": SCENES[key]["title"], "state": state, "kind": kind, "age_seconds": seconds,
+                         "ship": {"branch": SHIP[key]} if key in SHIP else None,
                          "rex": {"session_id": session, "session_label": LABEL, "window_id": window, "tab": index,
                                  "tab_label": tab, "block_id": block, "pane_label": SCENES[key]["title"], "position": place}})
         call(session, "session.new_split", {
