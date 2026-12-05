@@ -48,13 +48,16 @@ The user refers to sessions loosely: "the calendar one", "the PR review", "tab 2
 | To know what is on its screen | `sessions show NAME -n 60` |
 | To send it an instruction | `sessions tell NAME "text"` |
 | To close it | `sessions close NAME` |
-| Pane labels that match the topics | `sessions label` |
+| Pane labels that match the topics, also where a label was set by hand | `sessions label` |
+| Plain pane labels that the list leaves alone | `sessions label --reset` |
 
 `sessions go` moves the user's view to that pane. Run it only when they ask to go there.
 
 `sessions tell` types the text into that session's prompt and presses Enter, exactly as if the user typed it. A session that is working queues the text until its turn ends. Multi-line text works; pass it on standard input.
 
 `sessions close` sends `/exit`, waits for Claude to stop, closes the pane, and prints the command that brings the session back. Give that command to the user.
+
+The list keeps the label of each Claude pane equal to its topic by itself. Run `sessions label` only when the user asks for it, because it also replaces the labels that the user typed by hand.
 
 ## Limits
 
