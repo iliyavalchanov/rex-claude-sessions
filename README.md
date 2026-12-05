@@ -29,6 +29,7 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 - **The list, in every tab.** A compact pane sits above your top-right pane. It has one line per session, grouped by state, and it updates when a session changes state. A new tab gets its own list.
 - **Click to go there.** A click on a line switches Rex to that session's tab and focuses its pane. The arrow keys and Enter do the same, and so do the keys 1 to 9.
 - **A ship mark.** A session that made a commit and did not push it shows 🚢 while it rests. So you see which sessions wait for your word to ship.
+- **Pane labels that follow.** The label of a Claude pane in Rex shows the session's topic. It follows when the topic changes, for example after `/rename`, and it goes back to `shell` when Claude exits. A label that you set by hand stays.
 - **Cmd+J picker.** Press Cmd+J anywhere in Rex, type a few letters of a session's topic and press Enter.
 - **A skill for Claude Code.** Ask any session "what waits for me?" and it reports on the others. It can pass your instruction to another session or close one. Those two actions go through Claude Code's normal permission prompt.
 - **A plain command.** `sessions` prints the same list as a table. `sessions --json` gives it to your own scripts.
@@ -57,7 +58,8 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 | `sessions show NAME` | Print the end of a session's screen. |
 | `sessions tell NAME "text"` | Type text into a session's prompt and press Enter. |
 | `sessions close NAME` | Exit a session, close its pane and print the command that resumes it. |
-| `sessions label` | Set each Claude pane's label to its topic. |
+| `sessions label` | Set each Claude pane's label to its topic, also where you set a label by hand. |
+| `sessions label --reset` | Set the labels back to `shell`. The list then leaves them alone until you run `sessions label`. |
 | `sessions doctor` | Check the installation and say what to fix. |
 
 `NAME` is a session name from the list, or any text that matches exactly one name or topic.
@@ -82,6 +84,7 @@ The installer keeps a copy of your `init.lua` and of your `settings.json` next t
 - **Another key for the picker.** Put `CLAUDE_SESSIONS_KEY = "cmd+shift+j"` in your `init.lua`, above the rex-claude-sessions line. Use `false` for no key.
 - **No skill.** Run the installer with `REX_CLAUDE_SESSIONS_SKILL=0`.
 - **No ship mark.** Run the installer with `REX_CLAUDE_SESSIONS_HOOK=0`. `sessions hook --remove` takes the hook out later and `sessions hook --install` puts it back.
+- **No labels.** Run `sessions label --reset`. `sessions label` turns them on again.
 - **Other folders.** The tool follows `CLAUDE_CONFIG_DIR` and `REX_CONFIG` when you set them.
 
 ## Update and remove
@@ -100,6 +103,7 @@ sh ~/.local/share/rex-claude-sessions/uninstall.sh
 - **States.** Claude Code reports its state to the terminal with the Program Status Protocol. Rex keeps that state per pane, and the list reads it from Rex.
 - **The list.** It is one Python file with no dependencies. It listens to `rex events`, so it redraws when a state changes and stays idle between changes.
 - **The ship mark.** Claude Code runs `sessions hook` in the background after each Bash command. When the command made a commit, the hook notes that commit for the session. The list then asks git whether a remote branch holds the commit, and shows 🚢 until one does. A repository with no remote gets no mark.
+- **The labels.** The list remembers each label that it set, or that already equals the topic. It changes only those labels and the plain `shell` label. So a label that you typed yourself is never replaced, except by `sessions label`.
 - **The jump.** The Rex app does not change its visible tab when the command line moves the focus. So the list writes the target to a file and asks the app to run one of its own actions through AppleScript: `tell application "Rex" to perform "claude_go"`. That action focuses the pane and selects its tab.
 
 ## When something does not work
