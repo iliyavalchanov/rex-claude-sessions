@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 HOME = os.path.expanduser("~")
 CLAUDE_HOME = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 REGISTRY = os.path.join(CLAUDE_HOME, "sessions")
@@ -22,6 +22,7 @@ STATE_DIR = os.path.join(HOME, ".cache", "rex-claude-sessions")
 GO_FILE = os.path.join(STATE_DIR, "go.json")
 SHIP_DIR = os.path.join(STATE_DIR, "ship")
 LABELS_OFF = os.path.join(STATE_DIR, "labels-off")
+PROJECT_VIEW = os.path.join(STATE_DIR, "project-view")
 SETTINGS = os.path.join(CLAUDE_HOME, "settings.json")
 REX_CONFIG = os.environ.get("REX_CONFIG") or os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "rex", "init.lua")
@@ -45,6 +46,7 @@ MARK = {"needs you": "▲", "error": "✖", "done": "✔", "working": "●", "id
 SHIP = "🚢"
 SHIP_CELLS = 3
 AT_REST = ("done", "idle")
+ACTIVE = ("needs you", "error", "done", "working")
 
 
 class RexError(Exception):
@@ -271,6 +273,40 @@ def by_urgency(r):
     return (r["me"], ORDER.get(r["state"], 9), not to_ship(r), r["age_seconds"] if r["age_seconds"] is not None else 10 ** 9)
 
 
+def project_view():
+    try:
+        with open(PROJECT_VIEW) as f:
+            return {"off": 0, "all": 2}.get(f.read().strip(), 1)
+    except OSError:
+        return 1
+
+
+def tagged(row, view):
+    return view == 2 or (view == 1 and row["state"] in ACTIVE)
+
+
+def side_by_side(rows, view):
+    lead, keyed = {}, []
+    for n, r in enumerate(rows):
+        group = (r["me"], r["state"], r["project"]) if tagged(r, view) else n
+        keyed.append((lead.setdefault(group, n), n, r))
+    return [k[2] for k in sorted(keyed, key=lambda k: k[:2])]
+
+
+PROJECT_OF = {}
+
+
+def project_of(cwd):
+    if cwd not in PROJECT_OF:
+        folder = cwd
+        while folder and not os.path.isdir(folder):
+            folder = os.path.dirname(folder)
+        common = git("-C", folder, "rev-parse", "--git-common-dir") if folder else None
+        common = os.path.normpath(os.path.join(folder, common)) if common else ""
+        PROJECT_OF[cwd] = os.path.basename(os.path.dirname(common) if os.path.basename(common) == ".git" else cwd)
+    return PROJECT_OF[cwd]
+
+
 def transcript(session_id):
     hits = glob.glob(os.path.join(PROJECTS, "*", session_id + ".jsonl"))
     return hits[0] if hits else None
@@ -386,7 +422,7 @@ def collect(with_detail=False):
             "age_seconds": int(now - since) if since else None,
             "since": since,
             "subtasks": [c.get("title") or c.get("id") for c in children if c.get("state") == "working"],
-            "project": os.path.basename(cwd),
+            "project": project_of(cwd),
             "cwd": cwd,
             "pid": pid,
             "claude_session_id": entry.get("sessionId"),
@@ -408,7 +444,7 @@ def collect(with_detail=False):
             "age_seconds": int(now - since / 1000) if since else None,
             "since": since / 1000 if since else None,
             "subtasks": [],
-            "project": os.path.basename(entry.get("cwd") or ""),
+            "project": project_of(entry.get("cwd") or ""),
             "cwd": entry.get("cwd") or "",
             "pid": pid,
             "claude_session_id": entry.get("sessionId"),
@@ -695,6 +731,7 @@ if not os.path.exists(SELF):
 PANEL_COLS = 67
 PANEL_ROWS = 20
 CELL = 46
+TAG = 18
 
 
 def window_cells():
@@ -774,7 +811,8 @@ def cmd_ui(args):
     saved = termios.tcgetattr(fd)
     lock = threading.Lock()
     dirty, redraw, stop = threading.Event(), threading.Event(), threading.Event()
-    state = {"rows": [], "selected": None, "note": "", "problem": "", "hit": {}, "loaded": False}
+    state = {"rows": [], "selected": None, "note": "", "problem": "", "hit": {}, "loaded": False,
+             "projects": project_view()}
     listeners, owned = {}, {}
     home = my_rex_session()
     me = os.environ.get("REX_BLOCK")
@@ -784,6 +822,11 @@ def cmd_ui(args):
 
     def row_key(r):
         return r["rex"]["block_id"] if r["rex"] else "pid:%s" % r["pid"]
+
+    def shown():
+        with lock:
+            rows, projects = list(state["rows"]), state["projects"]
+        return side_by_side(rows, projects), projects
 
     def fit():
         if fitted["done"] or not (docked and me and home):
@@ -907,8 +950,8 @@ def cmd_ui(args):
     def draw():
         cols, height = shutil.get_terminal_size((80, 24))
         now = time.time()
+        rows, projects = shown()
         with lock:
-            rows = list(state["rows"])
             selected, note, problem, loaded = state["selected"], state["note"], state["problem"], state["loaded"]
 
         def age(r):
@@ -954,11 +997,12 @@ def cmd_ui(args):
                 if r["state"] == "needs you" and r["kind"]:
                     tail = "%s · %s" % (r["kind"], tail)
                 ship = SHIP_CELLS if to_ship(r) else 0
-                topic = clip(r["topic"] or r["name"], max(10, cols - 8 - ship - len(tail)))
+                tag = clip(r["project"], TAG) if tagged(r, projects) else ""
+                topic = clip(r["topic"] or r["name"], max(10, cols - 8 - ship - len(tail) - (len(tag) + 3 if tag else 0)))
                 style = "7;4" if key == selected else "4"
-                lines.append((" \033[2m%s\033[0m \033[%sm%s\033[0m%s \033[%sm%s\033[0m\033[2m  %s\033[0m"
+                lines.append((" \033[2m%s\033[0m \033[%sm%s\033[0m%s %s\033[%sm%s\033[0m\033[2m  %s\033[0m"
                               % (number, COLOR.get(r["state"], "0"), MARK.get(r["state"], "?"), " " + SHIP if ship else "",
-                                 style, topic, tail),
+                                 "%s \033[2m·\033[0m " % tag if tag else "", style, topic, tail),
                               [(1, cols, key)]))
             return lines
 
@@ -979,7 +1023,7 @@ def cmd_ui(args):
                 hit[y] = spans
         out.append("\033[J")
         if problem or not compact:
-            footer = problem or note or "click a line · ↑↓ Enter · 1-9 · r refresh · q quit"
+            footer = problem or note or "click a line · ↑↓ Enter · 1-9 · g projects · r refresh · q quit"
             out.append("\033[%d;1H\033[%sm %s\033[0m\033[K" % (height, "31" if problem else "2", clip(footer, max(10, cols - 2))))
         with lock:
             state["hit"] = hit
@@ -987,8 +1031,7 @@ def cmd_ui(args):
         sys.stdout.flush()
 
     def keys():
-        with lock:
-            return [row_key(r) for r in state["rows"]]
+        return [row_key(r) for r in shown()[0]]
 
     def go(key):
         with lock:
@@ -1046,6 +1089,24 @@ def cmd_ui(args):
                 with lock:
                     state["note"] = ""
                 dirty.set()
+            elif token == "g":
+                view = (project_view() + 1) % 3
+                try:
+                    if view == 1:
+                        os.remove(PROJECT_VIEW)
+                    else:
+                        os.makedirs(STATE_DIR, exist_ok=True)
+                        with open(PROJECT_VIEW + ".tmp", "w") as f:
+                            f.write("all" if view else "off")
+                        os.replace(PROJECT_VIEW + ".tmp", PROJECT_VIEW)
+                    note = ("Projects hidden. Press g to show them.",
+                            "Projects shown, not for idle sessions. Press g for all.",
+                            "Projects shown for all sessions. Press g to hide them.")[view]
+                except OSError as e:
+                    note = str(e)
+                with lock:
+                    state["note"] = note
+                redraw.set()
             elif token in ("q", "\x03"):
                 stop.set()
 
@@ -1059,6 +1120,11 @@ def cmd_ui(args):
         sys.stdout.write("\033[?1049h\033[?25l\033[?1000h\033[?1006h\033[2J")
         last = 0
         while not stop.is_set():
+            projects = project_view()
+            with lock:
+                if projects != state["projects"]:
+                    state["projects"] = projects
+                    redraw.set()
             if redraw.is_set() or time.time() - last > 20:
                 redraw.clear()
                 draw()
