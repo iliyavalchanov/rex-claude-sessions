@@ -20,9 +20,11 @@ The user runs several Claude Code sessions at once, each in its own Rex pane. Th
 sessions --json --detail
 ```
 
-Each entry has `name`, `topic`, `state`, `kind`, `age`, `subtasks`, `project`, `ship`, `last_prompt`, `last_reply`, `me`, and `rex` (tab number, tab label, pane position). `rex` is null for a session that runs outside Rex.
+Each entry has `name`, `topic`, `state`, `kind`, `age`, `subtasks`, `project`, `ship`, `goal`, `last_prompt`, `last_reply`, `me`, and `rex` (tab number, tab label, pane position). `rex` is null for a session that runs outside Rex.
 
 `ship` is not null when the session made a commit that is not pushed yet. `ship.branch` names the branch and `ship.folder` the folder. A session with `ship` that is `done` or `idle` waits for the user's word to ship. The list shows 🚢 on its line.
+
+`goal` is not null when the session has an active `/goal`. It holds the goal's text. Such a session keeps working by itself until the goal is met. The list shows ◎ on its line.
 
 States:
 
