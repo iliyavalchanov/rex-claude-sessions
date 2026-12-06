@@ -30,6 +30,7 @@ rex.action{
         local sub = s.name .. " · " .. where
         if #s.subtasks > 0 then sub = sub .. " · " .. #s.subtasks .. " sub-tasks" end
         if type(s.ship) == "table" and (s.state == "done" or s.state == "idle") then sub = sub .. " · 🚢 to ship" end
+        if type(s.goal) == "string" then sub = sub .. " · ◎ goal" end
         if s.rex.block_id == ctx.block_id then sub = sub .. " · you are here" end
         items[#items + 1] = {
           id       = s.rex.block_id,

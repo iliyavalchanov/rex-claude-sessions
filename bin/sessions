@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 HOME = os.path.expanduser("~")
 CLAUDE_HOME = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 REGISTRY = os.path.join(CLAUDE_HOME, "sessions")
@@ -23,6 +23,8 @@ GO_FILE = os.path.join(STATE_DIR, "go.json")
 SHIP_DIR = os.path.join(STATE_DIR, "ship")
 LABELS_OFF = os.path.join(STATE_DIR, "labels-off")
 PROJECT_VIEW = os.path.join(STATE_DIR, "project-view")
+ALERT_DIR = os.path.join(STATE_DIR, "alerts")
+ALERT = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "rex-claude-sessions", "alert")
 SETTINGS = os.path.join(CLAUDE_HOME, "settings.json")
 REX_CONFIG = os.environ.get("REX_CONFIG") or os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "rex", "init.lua")
@@ -45,6 +47,9 @@ COLOR = {"needs you": "1;33", "error": "1;31", "done": "32", "working": "36", "i
 MARK = {"needs you": "▲", "error": "✖", "done": "✔", "working": "●", "idle": "○", "unknown": "?"}
 SHIP = "🚢"
 SHIP_CELLS = 3
+GOAL = "◎"
+GOAL_CELLS = 2
+ALERTS = ("done", "needs you")
 AT_REST = ("done", "idle")
 ACTIVE = ("needs you", "error", "done", "working")
 
@@ -162,7 +167,8 @@ def panes():
         for index, w in enumerate(view.get("windows", []), 1):
             label = w.get("label") or ""
             tab = {"session_id": view.get("session_id"), "window_id": w.get("window_id"), "tab": index,
-                   "labels": [], "blocks": 0, "anchor": None}
+                   "labels": [], "blocks": 0, "anchor": None, "focused": w.get("focused_block_id"),
+                   "active": w.get("window_id") == view.get("active_window_id")}
             windows.append(tab)
             for layer in w.get("layers", []):
                 rects = {}
@@ -312,6 +318,39 @@ def transcript(session_id):
     return hits[0] if hits else None
 
 
+GOALS = {}
+
+
+def goal_of(session_id):
+    path = transcript(session_id) if session_id else None
+    if not path:
+        return None
+    offset, goal = GOALS.get(path, (0, None))
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            if size < offset:
+                offset, goal = 0, None
+            f.seek(offset)
+            data = f.read(size - offset)
+    except OSError:
+        return goal
+    end = data.rfind(b"\n") + 1
+    for line in data[:end].split(b"\n"):
+        if b'"goal_status"' in line:
+            try:
+                a = json.loads(line).get("attachment") or {}
+            except ValueError:
+                continue
+            if a.get("type") == "goal_status":
+                goal = None if a.get("met") else (a.get("condition") or "goal")
+        elif goal and b"<command-name>/goal</command-name>" in line and b"<command-args>clear</command-args>" in line:
+            goal = None
+    GOALS[path] = (offset + end, goal)
+    return goal
+
+
 def detail(session_id, limit=3_000_000):
     out = {"last_prompt": None, "last_reply": None, "last_reply_at": None}
     path = transcript(session_id)
@@ -353,7 +392,7 @@ def demo_rows():
     now = time.time()
     me = os.environ.get("REX_BLOCK")
     blank = {"topic": "", "kind": None, "activity": None, "subtasks": [], "project": "", "cwd": "",
-             "claude_session_id": None, "rex": None, "ship": None}
+             "claude_session_id": None, "rex": None, "ship": None, "goal": None}
     for n, r in enumerate(rows):
         for key, value in blank.items():
             r.setdefault(key, value)
@@ -427,6 +466,7 @@ def collect(with_detail=False):
             "pid": pid,
             "claude_session_id": entry.get("sessionId"),
             "ship": ship_of(entry.get("sessionId")),
+            "goal": goal_of(entry.get("sessionId")),
             "me": p["block_id"] == me,
             "rex": p,
         })
@@ -449,6 +489,7 @@ def collect(with_detail=False):
             "pid": pid,
             "claude_session_id": entry.get("sessionId"),
             "ship": ship_of(entry.get("sessionId")),
+            "goal": goal_of(entry.get("sessionId")),
             "me": False,
             "rex": None,
         })
@@ -488,6 +529,8 @@ def table(rows, other):
             topic += "  (%d sub-task%s)" % (len(r["subtasks"]), "" if len(r["subtasks"]) == 1 else "s")
         if r["state"] == "needs you" and r["kind"]:
             topic += "  [%s]" % r["kind"]
+        if r["goal"]:
+            topic += "  [goal]"
         if to_ship(r):
             topic += "  [to ship: %s]" % (r["ship"].get("branch") or "a commit that is not pushed")
         if r["me"]:
@@ -724,6 +767,28 @@ def cmd_label(args):
           else "The list keeps each label equal to its session's topic.")
 
 
+def alert(row):
+    if not os.access(ALERT, os.X_OK):
+        return
+    mark = hashlib.sha1(("%s %s %s" % (row["pid"], row["state"], int(row["since"] or 0))).encode()).hexdigest()
+    try:
+        os.makedirs(ALERT_DIR, exist_ok=True)
+        os.close(os.open(os.path.join(ALERT_DIR, mark), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except OSError:
+        return
+    for path in glob.glob(os.path.join(ALERT_DIR, "*")):
+        try:
+            if time.time() - os.path.getmtime(path) > 86400:
+                os.remove(path)
+        except OSError:
+            pass
+    try:
+        subprocess.Popen([ALERT, row["state"], row["name"], row["topic"] or ""], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
 GROUPS = {"needs you": "NEEDS YOU", "error": "FAILED", "done": "DONE, NOT READ YET", "working": "WORKING", "idle": "IDLE", "unknown": "UNKNOWN"}
 SELF = os.path.join(HOME, ".local", "bin", "sessions")
 if not os.path.exists(SELF):
@@ -812,8 +877,8 @@ def cmd_ui(args):
     lock = threading.Lock()
     dirty, redraw, stop = threading.Event(), threading.Event(), threading.Event()
     state = {"rows": [], "selected": None, "note": "", "problem": "", "hit": {}, "loaded": False,
-             "projects": project_view()}
-    listeners, owned = {}, {}
+             "projects": project_view(), "current": None, "place": None, "window": None}
+    listeners, owned, settled = {}, {}, {}
     home = my_rex_session()
     me = os.environ.get("REX_BLOCK")
     docked = getattr(args, "docked", False)
@@ -876,6 +941,49 @@ def cmd_ui(args):
             "direction": split["direction"], "before_block_id": pair[0], "after_block_id": pair[1],
             "ratio": round(min(0.9, max(0.05, new)), 4)}), check=False)
 
+    def track(tab, rows):
+        here = [r["rex"]["block_id"] for r in rows if r["rex"] and r["rex"]["window_id"] == tab["window_id"]]
+        current = state["current"]
+        if tab["focused"] in here:
+            current = tab["focused"]
+        elif current not in here:
+            current = here[0] if here else None
+        place = (tab["active"], current)
+        state["window"], state["current"] = tab["window_id"], current
+        if place != state["place"]:
+            state["place"], state["selected"] = place, current
+
+    def glance():
+        view = rex_json("session", "inspect", home, "--json", check=False)
+        for w in view.get("windows", []):
+            if any(b.get("block_id") == me for layer in w.get("layers", []) for b in layer.get("blocks", [])):
+                with lock:
+                    track({"window_id": w.get("window_id"), "focused": w.get("focused_block_id"),
+                           "active": w.get("window_id") == view.get("active_window_id")}, state["rows"])
+                redraw.set()
+                return
+
+    def announce(rows):
+        now, again = time.time(), False
+        for r in rows:
+            key, was = row_key(r), settled.get(row_key(r))
+            if r["state"] not in ALERTS or was in (None, r["state"]):
+                settled[key] = r["state"]
+                continue
+            age = now - (r["since"] or 0)
+            if age < 2 or (r["state"] == "done" and r["goal"] and age < 60):
+                again = True
+                continue
+            settled[key] = r["state"]
+            if not (r["state"] == "done" and r["goal"]):
+                alert(r)
+        for key in set(settled) - {row_key(r) for r in rows}:
+            del settled[key]
+        if again:
+            timer = threading.Timer(2, dirty.set)
+            timer.daemon = True
+            timer.start()
+
     def follow(window_id):
         time.sleep(1.2)
         folder = os.path.join(tempfile.gettempdir(), "sessions-bar")
@@ -906,6 +1014,11 @@ def cmd_ui(args):
                     window_id = None
                 if window_id:
                     threading.Thread(target=follow, args=(window_id,), daemon=True).start()
+            if me and not DEMO and session_id == home and '"session_view_changed"' in line:
+                try:
+                    glance()
+                except Exception:
+                    pass
             dirty.set()
         listeners.pop(session_id, None)
 
@@ -922,10 +1035,21 @@ def cmd_ui(args):
                 rows, problem = None, str(e)
             except Exception as e:
                 rows, problem = None, "refresh failed: %s" % e
+            tab = None
+            if me and rows is not None:
+                mine = next((p for p in LAST["panes"] if p["block_id"] == me), None)
+                tab = next((w for w in LAST["windows"] if mine and w["window_id"] == mine["window_id"]), None)
             with lock:
                 if rows is not None:
                     state["rows"] = rows
+                    if tab:
+                        track(tab, rows)
                 state["problem"], state["loaded"] = problem, True
+            if rows is not None and not DEMO:
+                try:
+                    announce(rows)
+                except Exception:
+                    pass
             try:
                 fit()
             except Exception:
@@ -935,11 +1059,8 @@ def cmd_ui(args):
                     follow_labels(rows, owned)
                 except Exception:
                     pass
-            if docked and me and rows is not None:
-                mine = next((p for p in LAST["panes"] if p["block_id"] == me), None)
-                tab = next((w for w in LAST["windows"] if mine and w["window_id"] == mine["window_id"]), None)
-                if tab and tab["blocks"] <= 1:
-                    stop.set()
+            if docked and tab and tab["blocks"] <= 1:
+                stop.set()
             for sid in ({r["rex"]["session_id"] for r in rows or [] if r["rex"]} | ({home} if home else set())):
                 if sid not in listeners:
                     listeners[sid] = None
@@ -970,11 +1091,12 @@ def cmd_ui(args):
                 for r in rows[start:start + per_line]:
                     key, tail = row_key(r), age(r)
                     ship = SHIP_CELLS if to_ship(r) else 0
-                    topic = clip(r["topic"] or r["name"], max(4, width - 7 - ship - len(tail)))
+                    goal = GOAL_CELLS if r["goal"] else 0
+                    topic = clip(r["topic"] or r["name"], max(4, width - 7 - ship - goal - len(tail)))
                     style = "7" if key == selected else "1;33;4" if r["state"] == "needs you" else "4"
-                    text += " \033[%sm%s\033[0m%s \033[%sm%s\033[0m\033[2m  %s\033[0m%s" % (
-                        COLOR.get(r["state"], "0"), MARK.get(r["state"], "?"), " " + SHIP if ship else "", style, topic, tail,
-                        " " * max(0, width - 5 - ship - len(topic) - len(tail)))
+                    text += " \033[%sm%s\033[0m%s \033[%sm%s\033[0m%s\033[2m  %s\033[0m%s" % (
+                        COLOR.get(r["state"], "0"), MARK.get(r["state"], "?"), " " + SHIP if ship else "", style, topic,
+                        " " + GOAL if goal else "", tail, " " * max(0, width - 5 - ship - goal - len(topic) - len(tail)))
                     spans.append((x, x + width - 1, key))
                     x += width
                 lines.append((text, spans))
@@ -997,12 +1119,13 @@ def cmd_ui(args):
                 if r["state"] == "needs you" and r["kind"]:
                     tail = "%s · %s" % (r["kind"], tail)
                 ship = SHIP_CELLS if to_ship(r) else 0
+                goal = GOAL_CELLS if r["goal"] else 0
                 tag = clip(r["project"], TAG) if tagged(r, projects) else ""
-                topic = clip(r["topic"] or r["name"], max(10, cols - 8 - ship - len(tail) - (len(tag) + 3 if tag else 0)))
+                topic = clip(r["topic"] or r["name"], max(10, cols - 8 - ship - goal - len(tail) - (len(tag) + 3 if tag else 0)))
                 style = "7;4" if key == selected else "4"
-                lines.append((" \033[2m%s\033[0m \033[%sm%s\033[0m%s %s\033[%sm%s\033[0m\033[2m  %s\033[0m"
+                lines.append((" \033[2m%s\033[0m \033[%sm%s\033[0m%s %s\033[%sm%s\033[0m%s\033[2m  %s\033[0m"
                               % (number, COLOR.get(r["state"], "0"), MARK.get(r["state"], "?"), " " + SHIP if ship else "",
-                                 "%s \033[2m·\033[0m " % tag if tag else "", style, topic, tail),
+                                 "%s \033[2m·\033[0m " % tag if tag else "", style, topic, " " + GOAL if goal else "", tail),
                               [(1, cols, key)]))
             return lines
 
@@ -1048,6 +1171,8 @@ def cmd_ui(args):
                 note = str(e)
         with lock:
             state["note"] = note
+            if row["rex"] and state["window"] and row["rex"]["window_id"] != state["window"]:
+                state["selected"] = state["current"]
         redraw.set()
 
     def move(step):
