@@ -24,7 +24,7 @@ Each entry has `name`, `topic`, `state`, `kind`, `age`, `subtasks`, `project`, `
 
 `ship` is not null when the session made a commit that is not pushed yet. `ship.branch` names the branch and `ship.folder` the folder. A session with `ship` that is `done` or `idle` waits for the user's word to ship. The list shows 🚢 on its line.
 
-`goal` is not null when the session has an active `/goal`. It holds the goal's text. Such a session keeps working by itself until the goal is met. The list shows ◎ after its topic.
+`goal` is not null when the session has an active `/goal`. It holds the goal's text. Such a session keeps working by itself until the goal is met. The list shows ◎ on its line.
 
 States:
 
