@@ -277,9 +277,15 @@ def to_ship(row):
     return bool(row.get("ship")) and row["state"] in AT_REST
 
 
+STILL_RUNNING = re.compile(r"^\d+ shells? still running$")
+
+
 def backgrounded(row):
-    """At rest while a background task of its own still runs: the session comes back by itself."""
-    return bool(row.get("subtasks")) and row["state"] in AT_REST
+    """Its turn ended while a background task of its own still runs: the session comes back by itself.
+    Claude Code reports some of these as working, with the count of its shells as the activity."""
+    if not row.get("subtasks"):
+        return False
+    return row["state"] in AT_REST or (row["state"] == "working" and bool(STILL_RUNNING.match(row.get("activity") or "")))
 
 
 def by_urgency(r):
