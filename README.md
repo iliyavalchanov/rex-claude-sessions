@@ -48,6 +48,8 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 
 🚢 beside the mark of a `done` or `idle` session: the session made a commit that no remote branch holds yet. The mark goes away when the commit is pushed.
 
+◉ beside the mark of a `done` or `idle` session: a background task of the session still runs, for example a wait for CI. The session ended its turn, and it starts again by itself when the task ends.
+
 ◎ beside the mark: the session has an active goal, set with `/goal`. The mark goes away when the goal is met or cleared.
 
 ![After the click, Rex shows the tab of the session that waits for a permission](site/assets/screenshot-jump.png)
