@@ -83,7 +83,7 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 | `~/.config/rex/init.lua` | One line at the end. It loads `rex/claude-sessions.lua`, which defines the picker, the jump and the Cmd+J key. |
 | `~/.claude/skills/rex-claude-sessions` | The skill. |
 | `~/.claude/settings.json` | One hook after Bash commands. It notes each commit that a session makes, for the ship mark. |
-| `~/.cache/rex-claude-sessions` | A small file with the target of the last jump, and one small file per commit that waits to ship. |
+| `~/.cache/rex-claude-sessions` | A small file with the target of the last jump, one small file per commit that waits to ship, and the state that the open lists share. |
 
 The installer keeps a copy of your `init.lua` and of your `settings.json` next to each file before it changes it. Everything runs on your Mac. Nothing is sent to a server.
 
@@ -108,9 +108,9 @@ sh ~/.local/share/rex-claude-sessions/uninstall.sh
 
 ## How it works
 
-- **Sessions.** `sessions` asks Rex for every pane, its foreground process and its title. It matches the processes with the session files that Claude Code keeps in `~/.claude/sessions`.
+- **Sessions.** `sessions` asks Rex for every pane, its foreground process and its title, in one call. It matches the processes with the session files that Claude Code keeps in `~/.claude/sessions`.
 - **States.** Claude Code reports its state to the terminal with the Program Status Protocol. Rex keeps that state per pane, and the list reads it from Rex.
-- **The list.** It is one Python file with no dependencies. It listens to `rex events`, so it redraws when a state changes and stays idle between changes.
+- **The list.** It is one Python file with no dependencies. It listens to `rex events`, so it redraws when a state changes and stays idle between changes. Only one of the open lists asks Rex. It keeps the result in `~/.cache/rex-claude-sessions`, and the lists in the other tabs read it there. When that list closes, another one takes over.
 - **The ship mark.** Claude Code runs `sessions hook` in the background after each Bash command. When the command made a commit, the hook notes that commit for the session. The list then asks git whether a remote branch holds the commit, and shows 🚢 until one does. A repository with no remote gets no mark.
 - **The labels.** The list remembers each label that it set, or that already equals the topic. It changes only those labels and the plain `shell` label. So a label that you typed yourself is never replaced, except by `sessions label`.
 - **The jump.** The Rex app does not change its visible tab when the command line moves the focus. So the list writes the target to a file and asks the app to run one of its own actions through AppleScript: `tell application "Rex" to perform "claude_go"`. That action focuses the pane and selects its tab.

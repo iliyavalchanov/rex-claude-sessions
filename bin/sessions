@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 HOME = os.path.expanduser("~")
 CLAUDE_HOME = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 REGISTRY = os.path.join(CLAUDE_HOME, "sessions")
@@ -29,6 +29,7 @@ SETTINGS = os.path.join(CLAUDE_HOME, "settings.json")
 REX_CONFIG = os.environ.get("REX_CONFIG") or os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "rex", "init.lua")
 DEMO = os.environ.get("REX_CLAUDE_SESSIONS_DEMO")
+SHARED = os.path.join(STATE_DIR, "list-%s" % hashlib.sha1(("1 " + (os.environ.get("REX_SERVER") or "")).encode()).hexdigest()[:8])
 
 
 def find_rex():
@@ -160,12 +161,47 @@ def position(rect):
 BAR_LABEL = "Sessions"
 PLAIN_LABEL = "shell"
 LAST = {"panes": [], "windows": [], "titled": set(), "plain": set()}
+GATHER = """
+local list, err = rex.call("session.list")
+if err ~= nil then error(err, 0) end
+local out = {}
+for _, s in ipairs(list.sessions or {}) do
+  local view = rex.call("session.view", { session_id = s.session_id }) or {}
+  local info = {}
+  for _, w in ipairs(view.windows or {}) do
+    for _, layer in ipairs(w.layers or {}) do
+      for _, b in ipairs(layer.blocks or {}) do
+        if b.creator_name == "%s" and b.label ~= "%s" then
+          local one = {}
+          for _, m in ipairs({ "process", "title", "program_status" }) do
+            one[m] = rex.call("block.method", { session_id = s.session_id, block_id = b.block_id, method = m })
+          end
+          info[b.block_id] = one
+        end
+      end
+    end
+  end
+  out[#out + 1] = { view = view, info = info }
+end
+return { sessions = out }
+""" % (TERMINAL, BAR_LABEL)
 
 
-def panes():
+def gather():
+    """Every session's layout and every pane's process, title and status, from one rex process."""
+    try:
+        found = json.loads(rex("do", "-e", GATHER, "--json")).get("sessions") or []
+    except (RexError, ValueError, AttributeError):
+        return None
+    return [s for s in found if isinstance(s, dict)]
+
+
+def panes(views=None):
     out, windows = [], []
-    for s in rex_json("ls", "--json").get("sessions", []):
-        view = rex_json("session", "inspect", s["session_id"], "--json", check=False)
+    if views is None:
+        views = [rex_json("session", "inspect", s["session_id"], "--json", check=False)
+                 for s in rex_json("ls", "--json").get("sessions", [])]
+    for view in views:
         for index, w in enumerate(view.get("windows", []), 1):
             label = w.get("label") or ""
             tab = {"session_id": view.get("session_id"), "window_id": w.get("window_id"), "tab": index,
@@ -422,20 +458,25 @@ def collect(with_detail=False):
     if DEMO:
         return demo_rows(), 0
     reg = registry()
-    all_panes = [p for p in panes() if p["pane_label"] != BAR_LABEL]
     me = os.environ.get("REX_BLOCK")
-    jobs = [(p, m) for p in all_panes for m in ("process", "title", "program_status")]
-    with ThreadPoolExecutor(max_workers=12) as pool:
-        results = list(pool.map(lambda j: block_call(*j), jobs))
-    info = {}
-    for (p, m), r in zip(jobs, results):
-        info.setdefault(p["block_id"], {})[m] = r
+    found = gather()
+    if found is None:
+        all_panes = [p for p in panes() if p["pane_label"] != BAR_LABEL]
+        jobs = [(p, m) for p in all_panes for m in ("process", "title", "program_status")]
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            results = list(pool.map(lambda j: block_call(*j), jobs))
+        info = {}
+        for (p, m), r in zip(jobs, results):
+            info.setdefault(p["block_id"], {})[m] = r
+    else:
+        all_panes = [p for p in panes([s.get("view") or {} for s in found]) if p["pane_label"] != BAR_LABEL]
+        info = {block: one for s in found for block, one in (s.get("info") or {}).items()}
 
     now = time.time()
     rows, seen, other = [], set(), 0
     titled, plain = set(), set()
     for p in all_panes:
-        i = info[p["block_id"]]
+        i = info.get(p["block_id"]) or {}
         proc = i.get("process") or {}
         fg = proc.get("foreground") or {}
         candidates = [fg.get("pid"), (proc.get("child") or {}).get("pid")] + [a.get("pid") for a in proc.get("ancestors") or []]
@@ -877,6 +918,7 @@ def cmd_undock(args):
 
 
 def cmd_ui(args):
+    import fcntl
     import select
     import signal
     import tempfile
@@ -894,6 +936,7 @@ def cmd_ui(args):
     state = {"rows": [], "selected": None, "note": "", "problem": "", "hit": {}, "loaded": False,
              "projects": project_view(), "current": None, "place": None, "window": None}
     listeners, owned, settled = {}, {}, {}
+    lead = {"fd": None}
     home = my_rex_session()
     me = os.environ.get("REX_BLOCK")
     docked = getattr(args, "docked", False)
@@ -1037,51 +1080,117 @@ def cmd_ui(args):
             dirty.set()
         listeners.pop(session_id, None)
 
+    def leading():
+        """One list asks Rex and shares what it finds. The lists in the other tabs read that."""
+        if DEMO or lead["fd"] is not None:
+            return True
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            fd = os.open(SHARED + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+        except OSError:
+            return True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False
+        lead["fd"] = fd
+        dirty.set()
+        return True
+
+    def share(rows, problem):
+        try:
+            with open(SHARED + ".tmp", "w") as f:
+                json.dump({"rows": rows, "problem": problem, "panes": LAST["panes"], "windows": LAST["windows"],
+                           "owned": owned, "settled": settled}, f)
+            os.replace(SHARED + ".tmp", SHARED + ".json")
+        except (OSError, TypeError, ValueError):
+            pass
+
+    def shared(seen):
+        try:
+            found = os.stat(SHARED + ".json")
+            mark = (found.st_ino, found.st_mtime_ns)
+            if mark == seen:
+                return None, seen
+            with open(SHARED + ".json") as f:
+                return json.load(f), mark
+        except (OSError, ValueError):
+            return None, seen
+
+    def poll():
+        try:
+            return collect()[0], ""
+        except RexError as e:
+            return None, str(e)
+        except Exception as e:
+            return None, "refresh failed: %s" % e
+
+    def show(rows, problem, found, windows):
+        tab = None
+        if me and rows is not None:
+            mine = next((p for p in found if p["block_id"] == me), None)
+            tab = next((w for w in windows if mine and w["window_id"] == mine["window_id"]), None)
+        with lock:
+            if rows is not None:
+                state["rows"] = rows
+                if tab:
+                    track(tab, rows)
+            state["problem"], state["loaded"] = problem, True
+        return tab
+
+    def settle(tab):
+        try:
+            fit()
+        except Exception:
+            pass
+        if docked and tab and tab["blocks"] <= 1:
+            stop.set()
+        redraw.set()
+
     def refresher():
+        seen, heard, alone = None, time.time(), 0
         while not stop.is_set():
+            if not leading():
+                shot, seen = shared(seen)
+                now = time.time()
+                if shot:
+                    heard = now
+                    for kept, name in ((owned, "owned"), (settled, "settled")):
+                        kept.clear()
+                        kept.update(shot.get(name) or {})
+                if dirty.is_set() or (now - heard > 90 and now - alone > 30):
+                    dirty.clear()
+                    alone = now
+                    rows, problem = poll()
+                    settle(show(rows, problem, LAST["panes"], LAST["windows"]))
+                elif shot:
+                    settle(show(shot.get("rows"), shot.get("problem") or "", shot.get("panes") or [], shot.get("windows") or []))
+                stop.wait(0.2)
+                continue
             dirty.wait(timeout=30)
             dirty.clear()
             if stop.is_set():
                 break
-            try:
-                rows, _ = collect()
-                problem = ""
-            except RexError as e:
-                rows, problem = None, str(e)
-            except Exception as e:
-                rows, problem = None, "refresh failed: %s" % e
-            tab = None
-            if me and rows is not None:
-                mine = next((p for p in LAST["panes"] if p["block_id"] == me), None)
-                tab = next((w for w in LAST["windows"] if mine and w["window_id"] == mine["window_id"]), None)
-            with lock:
-                if rows is not None:
-                    state["rows"] = rows
-                    if tab:
-                        track(tab, rows)
-                state["problem"], state["loaded"] = problem, True
+            rows, problem = poll()
+            tab = show(rows, problem, LAST["panes"], LAST["windows"])
             if rows is not None and not DEMO:
                 try:
                     announce(rows)
                 except Exception:
                     pass
-            try:
-                fit()
-            except Exception:
-                pass
-            if rows is not None and not DEMO:
                 try:
                     follow_labels(rows, owned)
                 except Exception:
                     pass
-            if docked and tab and tab["blocks"] <= 1:
-                stop.set()
+            if not DEMO:
+                share(rows, problem)
             for sid in ({r["rex"]["session_id"] for r in rows or [] if r["rex"]} | ({home} if home else set())):
                 if sid not in listeners:
                     listeners[sid] = None
                     threading.Thread(target=listen, args=(sid,), daemon=True).start()
-            redraw.set()
-            stop.wait(1.5)
+            settle(tab)
+            stop.wait(1)
 
     def draw():
         cols, height = shutil.get_terminal_size((80, 24))
@@ -1282,6 +1391,8 @@ def cmd_ui(args):
     finally:
         stop.set()
         dirty.set()
+        if lead["fd"] is not None:
+            os.close(lead["fd"])
         for proc in list(listeners.values()):
             if proc is not None:
                 proc.terminate()
