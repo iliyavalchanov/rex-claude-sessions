@@ -31,6 +31,7 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 - **Project names.** Every session that is not idle starts with the name of its project, and sessions of one project stand together. Press `g` in the list to add the names to the idle sessions too, and press it again to hide all names. The project is the repository of the session's folder, or the folder itself outside a repository. The list remembers the choice.
 - **A ship mark.** A session that made a commit and did not push it shows 🚢 while it rests. So you see which sessions wait for your word to ship.
 - **A goal mark.** A session with an active `/goal` shows ◎ beside its mark. So you see which sessions keep working by themselves.
+- **Idle when you say so.** Claude Code does not tell the terminal that you read a result, so a session stays `done` until its next turn. Press `i` in the list to make the selected session idle. A `done` session also goes idle by itself after one day.
 - **The highlight follows you.** The list in each tab highlights the session that is open in that tab.
 - **One alert when a session wants you.** The list can run a command of yours when a session moves to `done` or `needs you`.
 - **Pane labels that follow.** The label of a Claude pane in Rex shows the session's topic. It follows when the topic changes, for example after `/rename`, and it goes back to `shell` when Claude exits. A label that you set by hand stays.
@@ -41,9 +42,9 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 | Mark | State | Meaning |
 | --- | --- | --- |
 | ▲ | needs you | The session waits for a permission, an answer or a login. |
-| ✔ | done | The session finished a turn and you have not looked at it yet. |
+| ✔ | done | The session finished a turn in the last day, and you did not make it idle. |
 | ● | working | The session runs. |
-| ○ | idle | The session rests and you have seen its result. |
+| ○ | idle | The session rests. It ran no turn yet, you made it idle, or its turn ended more than a day ago. |
 | ✖ | failed | The session stopped with an error. |
 
 🚢 beside the mark of a `done` or `idle` session: the session made a commit that no remote branch holds yet. The mark goes away when the commit is pushed.
@@ -66,6 +67,7 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 | `sessions show NAME` | Print the end of a session's screen. |
 | `sessions tell NAME "text"` | Type text into a session's prompt and press Enter. |
 | `sessions close NAME` | Exit a session, close its pane and print the command that resumes it. |
+| `sessions idle NAME` | Make a `done` session idle. Without `NAME`, the session that runs the command goes idle when its turn ends. |
 | `sessions label` | Set each Claude pane's label to its topic, also where you set a label by hand. |
 | `sessions label --reset` | Set the labels back to `shell`. The list then leaves them alone until you run `sessions label`. |
 | `sessions doctor` | Check the installation and say what to fix. |
@@ -109,7 +111,7 @@ sh ~/.local/share/rex-claude-sessions/uninstall.sh
 ## How it works
 
 - **Sessions.** `sessions` asks Rex for every pane, its foreground process and its title, in one call. It matches the processes with the session files that Claude Code keeps in `~/.claude/sessions`.
-- **States.** Claude Code reports its state to the terminal with the Program Status Protocol. Rex keeps that state per pane, and the list reads it from Rex.
+- **States.** Claude Code reports its state to the terminal with the Program Status Protocol. Rex keeps that state per pane, and the list reads it from Rex. Claude Code reports `done` at the end of a turn, and never that you read the result. So the `i` key and `sessions idle` write the idle report to the pane's terminal themselves, and Rex keeps it like any other report. The one-day rule changes only what the list shows.
 - **The list.** It is one Python file with no dependencies. It listens to `rex events`, so it redraws when a state changes and stays idle between changes. Only one of the open lists asks Rex. It keeps the result in `~/.cache/rex-claude-sessions`, and the lists in the other tabs read it there. When that list closes, another one takes over.
 - **The ship mark.** Claude Code runs `sessions hook` in the background after each Bash command. When the command made a commit, the hook notes that commit for the session. The list then asks git whether a remote branch holds the commit, and shows 🚢 until one does. A repository with no remote gets no mark.
 - **The labels.** The list remembers each label that it set, or that already equals the topic. It changes only those labels and the plain `shell` label. So a label that you typed yourself is never replaced, except by `sessions label`.

@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 HOME = os.path.expanduser("~")
 CLAUDE_HOME = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 REGISTRY = os.path.join(CLAUDE_HOME, "sessions")
@@ -55,6 +55,8 @@ WAIT_CELLS = 2
 ALERTS = ("done", "needs you")
 AT_REST = ("done", "idle")
 ACTIVE = ("needs you", "error", "done", "working")
+READ_AFTER = 86400
+IDLE_REPORT = b"\033]7501;state=idle:app=claude-code\033\\"
 
 
 class RexError(Exception):
@@ -504,6 +506,8 @@ def collect(with_detail=False):
         since = parse_time(root.get("updated_at")) if root else None
         if since is None and entry.get("statusUpdatedAt"):
             since = entry["statusUpdatedAt"] / 1000
+        if state == "done" and since and now - since > READ_AFTER:
+            state = "idle"
         cwd = entry.get("cwd") or fg.get("cwd") or ""
         rows.append({
             "name": entry.get("name") or "claude-%s" % pid,
@@ -765,6 +769,76 @@ def cmd_close(args):
     print("Closed %s (%s)." % (row["name"], row["topic"]))
     if resume:
         print("To bring it back: %s" % resume)
+
+
+def make_idle(row):
+    """Claude Code reports done when a turn ends, and never that the user read the result.
+    So this writes the idle report to the pane's terminal itself. Rex keeps it like any other report."""
+    if not row["rex"]:
+        return "%s does not run in a Rex pane." % row["name"]
+    records = block_call(row["rex"], "program_status").get("records") or []
+    state = next((r.get("state") for r in records if not r.get("id")), None)
+    if state == "idle":
+        return "%s is idle already." % row["name"]
+    if state != "done":
+        return "%s is %s. Only a done session can go idle." % (row["name"], {"blocked": "needs you"}.get(state, state or "unknown"))
+    try:
+        tty = subprocess.run(["ps", "-o", "tty=", "-p", str(row["pid"])], capture_output=True, text=True, timeout=10).stdout.strip()
+        if not tty or tty.startswith("?"):
+            return "No terminal found for %s." % row["name"]
+        fd = os.open("/dev/" + tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            os.write(fd, IDLE_REPORT)
+        finally:
+            os.close(fd)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "Could not write to the terminal of %s: %s" % (row["name"], e)
+    return None
+
+
+def idle_after_turn(row, limit=3600):
+    import threading
+
+    p = need_pane(row)
+    proc = subprocess.Popen([REX, "events", "-s", p["session_id"], "--json"], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True)
+    timer = threading.Timer(limit, proc.terminate)
+    timer.daemon = True
+    timer.start()
+    for line in proc.stdout:
+        if '"program_status_changed"' not in line or p["block_id"] not in line:
+            continue
+        try:
+            change = json.loads(line)["payload"]["event"]["payload"]["payload"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if not change.get("id") and (change.get("record") or {}).get("state") == "done":
+            make_idle(row)
+            break
+    proc.terminate()
+
+
+def cmd_idle(args):
+    rows, _ = collect()
+    if args.session:
+        row = find(rows, args.session)
+    else:
+        row = next((r for r in rows if r["me"]), None)
+        if row is None:
+            die("No Claude session runs in this pane. Name the session: `sessions idle NAME`.", 2)
+    if args.after_turn:
+        idle_after_turn(row)
+        return
+    if row["me"] and row["state"] == "working":
+        p = need_pane(row)
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "idle", p["block_id"], "--after-turn"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        print("%s goes idle when this turn ends." % row["name"])
+        return
+    problem = make_idle(row)
+    if problem:
+        die(problem, 3)
+    print("%s (%s) is idle now." % (row["name"], row["topic"]))
 
 
 def label_of(row):
@@ -1275,7 +1349,7 @@ def cmd_ui(args):
                 hit[y] = spans
         out.append("\033[J")
         if problem or not compact:
-            footer = problem or note or "click a line · ↑↓ Enter · 1-9 · g projects · r refresh · q quit"
+            footer = problem or note or "click · ↑↓ Enter · 1-9 · i idle · g projects · r refresh · q quit"
             out.append("\033[%d;1H\033[%sm %s\033[0m\033[K" % (height, "31" if problem else "2", clip(footer, max(10, cols - 2))))
         with lock:
             state["hit"] = hit
@@ -1339,6 +1413,15 @@ def cmd_ui(args):
                 order = keys()
                 if int(token) <= len(order):
                     go(order[int(token) - 1])
+            elif token == "i":
+                with lock:
+                    row = next((r for r in state["rows"] if row_key(r) == state["selected"]), None)
+                if row:
+                    note = make_idle(row) or "%s %s · %s" % (MARK["idle"], row["name"], row["topic"])
+                    with lock:
+                        state["note"] = note
+                    dirty.set()
+                    redraw.set()
             elif token == "r":
                 with lock:
                     state["note"] = ""
@@ -1562,6 +1645,10 @@ def main():
     close.add_argument("session")
     close.add_argument("--force", action="store_true")
     close.set_defaults(func=cmd_close)
+    idle = sub.add_parser("idle", help="make a done session idle; a done session also goes idle after one day")
+    idle.add_argument("session", nargs="?", help="the session; when omitted, the one in this pane, at the end of its turn")
+    idle.add_argument("--after-turn", action="store_true", help=argparse.SUPPRESS)
+    idle.set_defaults(func=cmd_idle)
     label = sub.add_parser("label", help="set each Claude pane's label to its topic, and let the list keep it so")
     label.add_argument("--reset", action="store_true", help="set the labels back to 'shell', and let the list leave them alone")
     label.set_defaults(func=cmd_label)
