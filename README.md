@@ -29,6 +29,7 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 - **The list, in every tab.** A compact pane sits above your top-right pane. It has one line per session, grouped by state, and it updates when a session changes state. A new tab gets its own list. Close the list in a tab, and that tab stays without it.
 - **Click to go there.** A click on a line switches Rex to that session's tab and focuses its pane. The arrow keys and Enter do the same, and so do the keys 1 to 9.
 - **Project names.** Every session that is not idle starts with the name of its project, and sessions of one project stand together. Press `g` in the list to add the names to the idle sessions too, and press it again to hide all names. The project is the repository of the session's folder, or the folder itself outside a repository. The list remembers the choice.
+- **Your plan limits.** One line under the title shows how much of your Claude plan is used and when it resets: the week, a model with its own weekly limit such as Fable, and the 5-hour limit when your plan has one. A limit turns yellow at 75% and red at 90%.
 - **A ship mark.** A session that made a commit and did not push it shows 🚢 while it rests. So you see which sessions wait for your word to ship.
 - **A goal mark.** A session with an active `/goal` shows ◎ beside its mark. So you see which sessions keep working by themselves.
 - **Idle when you say so.** Claude Code does not tell the terminal that you read a result, so a session stays `done` until its next turn. Press `i` in the list to make the selected session idle. A `done` session also goes idle by itself after one day.
@@ -68,6 +69,7 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 | `sessions tell NAME "text"` | Type text into a session's prompt and press Enter. |
 | `sessions close NAME` | Exit a session, close its pane and print the command that resumes it. |
 | `sessions idle NAME` | Make a `done` session idle. Without `NAME`, the session that runs the command goes idle when its turn ends. |
+| `sessions limits` | Print the plan limits. `--off` hides them and stops loading them, `--on` brings them back. |
 | `sessions label` | Set each Claude pane's label to its topic, also where you set a label by hand. |
 | `sessions label --reset` | Set the labels back to `shell`. The list then leaves them alone until you run `sessions label`. |
 | `sessions doctor` | Check the installation and say what to fix. |
@@ -87,13 +89,14 @@ Install rex-claude-sessions for me. Run `curl -fsSL https://rex.iliya.ai/install
 | `~/.claude/settings.json` | One hook after Bash commands. It notes each commit that a session makes, for the ship mark. |
 | `~/.cache/rex-claude-sessions` | A small file with the target of the last jump, one small file per commit that waits to ship, and the state that the open lists share. |
 
-The installer keeps a copy of your `init.lua` and of your `settings.json` next to each file before it changes it. Everything runs on your Mac. Nothing is sent to a server.
+The installer keeps a copy of your `init.lua` and of your `settings.json` next to each file before it changes it. Everything runs on your Mac. This tool sends nothing to a server itself. For the plan limits, it runs Claude Code, which asks Anthropic for them with your own login.
 
 ## Settings
 
 - **Another key for the picker.** Put `CLAUDE_SESSIONS_KEY = "cmd+shift+j"` in your `init.lua`, above the rex-claude-sessions line. Use `false` for no key.
 - **No skill.** Run the installer with `REX_CLAUDE_SESSIONS_SKILL=0`.
 - **No ship mark.** Run the installer with `REX_CLAUDE_SESSIONS_HOOK=0`. `sessions hook --remove` takes the hook out later and `sessions hook --install` puts it back.
+- **No limits.** Run the installer with `REX_CLAUDE_SESSIONS_LIMITS=0`, or run `sessions limits --off`.
 - **An alert.** Put an executable file at `~/.config/rex-claude-sessions/alert`. The list runs it once when a session moves to `done` or `needs you`, with the state, the session name and the topic as arguments. A session with an active goal alerts only when the goal is met. Use it for a sound or a notification. The list must be open for the alert to run.
 - **No labels.** Run `sessions label --reset`. `sessions label` turns them on again.
 - **Other folders.** The tool follows `CLAUDE_CONFIG_DIR` and `REX_CONFIG` when you set them.
@@ -114,6 +117,7 @@ sh ~/.local/share/rex-claude-sessions/uninstall.sh
 - **States.** Claude Code reports its state to the terminal with the Program Status Protocol. Rex keeps that state per pane, and the list reads it from Rex. Claude Code reports `done` at the end of a turn, and never that you read the result. So the `i` key and `sessions idle` write the idle report to the pane's terminal themselves, and Rex keeps it like any other report. The one-day rule changes only what the list shows.
 - **The list.** It is one Python file with no dependencies. It listens to `rex events`, so it redraws when a state changes and stays idle between changes. Only one of the open lists asks Rex. It keeps the result in `~/.cache/rex-claude-sessions`, and the lists in the other tabs read it there. When that list closes, another one takes over.
 - **The ship mark.** Claude Code runs `sessions hook` in the background after each Bash command. When the command made a commit, the hook notes that commit for the session. The list then asks git whether a remote branch holds the commit, and shows 🚢 until one does. A repository with no remote gets no mark.
+- **The limits.** One of the open lists runs `claude -p "/usage"`, at most once in 10 minutes and only while a session works. That command calls no model, so it uses none of your plan. Claude Code saves the result in its `.claude.json`, and the list reads it there. When the numbers are more than 30 minutes old, the line shows their age. `r` in the list loads them again. The format of that file is not documented, so a new version of Claude Code can break this line. The rest of the list does not depend on it.
 - **The labels.** The list remembers each label that it set, or that already equals the topic. It changes only those labels and the plain `shell` label. So a label that you typed yourself is never replaced, except by `sessions label`.
 - **The focus.** Rex names a tab after its focused pane. So when you leave a tab while its list has the focus, the list gives the focus back to the pane that had it before. The tab then shows the name of that session, and you can type to Claude when you come back.
 - **The jump.** The Rex app does not change its visible tab when the command line moves the focus. So the list writes the target to a file and asks the app to run one of its own actions through AppleScript: `tell application "Rex" to perform "claude_go"`. That action focuses the pane and selects its tab. When Rex on another device, such as an iPhone, holds the list's pane, the list asks that app to select the tab instead. That needs Remote Control in the Rex settings on that device.

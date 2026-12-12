@@ -90,6 +90,8 @@ if [ -d "$CLAUDE_HOME" ] && [ "${REX_CLAUDE_SESSIONS_SKILL:-1}" != "0" ]; then
   cp "$DEST/skill/SKILL.md" "$SKILL/SKILL.md"
 fi
 
+if [ "${REX_CLAUDE_SESSIONS_LIMITS:-1}" = "0" ]; then "$TARGET" limits --off >/dev/null; fi
+
 HOOK=""
 if [ -d "$CLAUDE_HOME" ] && [ "${REX_CLAUDE_SESSIONS_HOOK:-1}" != "0" ]; then
   if "$TARGET" hook --install >/dev/null 2>&1; then

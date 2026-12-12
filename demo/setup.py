@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -85,7 +86,9 @@ def up():
             "layout": {"block": {"flavor": SHELL, "label": "Sessions", "options": {"command": [
                 "/usr/bin/env", "REX_CLAUDE_SESSIONS_DEMO=" + DATA, PY, os.path.join(ROOT, "bin", "sessions"), "ui", "--docked"]}}}})
     with open(DATA, "w") as f:
-        json.dump({"session_id": session, "sessions": rows}, f, indent=1)
+        reset = time.time() + 3 * 86400
+        json.dump({"session_id": session, "sessions": rows, "limits": {"fetched_at": None, "windows": [
+            {"name": "week", "percent": 42, "resets_at": reset}, {"name": "Fable", "percent": 31, "resets_at": reset}]}}, f, indent=1)
     print(session)
 
 
