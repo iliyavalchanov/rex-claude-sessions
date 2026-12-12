@@ -1516,9 +1516,6 @@ def cmd_ui(args):
             waits = sum(1 for r in rows if to_ship(r))
             lines = [("\033[1m Claude sessions\033[0m\033[2m · %d open%s · %s\033[0m"
                       % (len(rows), " · %d to ship" % waits if waits else "", time.strftime("%H:%M")), [])]
-            usage_line = limits_line(cols - 2)
-            if usage_line:
-                lines.append((" " + usage_line, []))
             if not loaded:
                 lines.append(("\033[2m loading…\033[0m", []))
             group = None
@@ -1546,10 +1543,11 @@ def cmd_ui(args):
             return lines
 
         compact = height <= 6
+        usage_line = "" if compact else limits_line(cols - 2)
         if compact:
             lines, body = grid(), height
         else:
-            lines, body = listing(), max(1, height - 2)
+            lines, body = listing(), max(1, height - (3 if usage_line else 2))
         top = 0
         picked = [i for i, (_, spans) in enumerate(lines) if any(k == selected for _, _, k in spans)]
         if picked and picked[-1] >= body:
@@ -1561,6 +1559,8 @@ def cmd_ui(args):
             if spans:
                 hit[y] = spans
         out.append("\033[J")
+        if usage_line:
+            out.append("\033[%d;1H %s\033[K" % (height - 1, usage_line))
         if problem or not compact:
             footer = problem or note or "click · ↑↓ Enter · 1-9 · i idle · g projects · r refresh · q quit"
             out.append("\033[%d;1H\033[%sm %s\033[0m\033[K" % (height, "31" if problem else "2", clip(footer, max(10, cols - 2))))
