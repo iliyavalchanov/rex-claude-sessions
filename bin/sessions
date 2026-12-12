@@ -642,15 +642,16 @@ def limits_line(width, color=True):
         plain = styled = ""
         for n, w in enumerate(windows):
             full = min(bar, int(round(w["percent"] * bar / 100.0)))
-            blocks = "█" * full + "░" * (bar - full) + " " if bar else ""
+            used, left = "━" * full, "─" * (bar - full) + " " if bar else ""
             number = "%d%%" % w["percent"]
             tone = "1;31" if w["percent"] >= 90 else "33" if w["percent"] >= 75 else "0"
             after = windows[n + 1] if n + 1 < len(windows) else None
             same = after and w["resets_at"] and after["resets_at"] and abs(after["resets_at"] - w["resets_at"]) < 60
             tail = " · %s%s" % (word, reset_text(w["resets_at"])) if w["resets_at"] and not same else ""
             gap = "   " if after else ""
-            plain += "%s %s%s%s%s" % (w["name"], blocks, number, tail, gap)
-            styled += "\033[2m%s\033[0m \033[%sm%s%s\033[0m\033[2m%s\033[0m%s" % (w["name"], tone, blocks, number, tail, gap)
+            plain += "%s %s%s%s%s" % (w["name"], used + left, number, tail, gap)
+            styled += "\033[2m%s\033[0m \033[%sm%s\033[0m\033[2m%s\033[0m\033[%sm%s\033[0m\033[2m%s\033[0m%s" % (
+                w["name"], tone, used, left, tone, number, tail, gap)
         return plain + stale, styled + ("\033[2m%s\033[0m" % stale if stale else "")
 
     for bar, word, old in ((10, "resets ", stale), (10, "", stale), (8, "", stale), (6, "", stale), (4, "", stale), (0, "", stale), (0, "", "")):
