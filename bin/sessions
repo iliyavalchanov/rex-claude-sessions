@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 HOME = os.path.expanduser("~")
 CLAUDE_HOME = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 REGISTRY = os.path.join(CLAUDE_HOME, "sessions")
@@ -23,6 +23,9 @@ GO_FILE = os.path.join(STATE_DIR, "go.json")
 SHIP_DIR = os.path.join(STATE_DIR, "ship")
 LABELS_OFF = os.path.join(STATE_DIR, "labels-off")
 PROJECT_VIEW = os.path.join(STATE_DIR, "project-view")
+LIMITS_OFF = os.path.join(STATE_DIR, "limits-off")
+LIMITS_TRIED = os.path.join(STATE_DIR, "limits-tried")
+CLAUDE_STATE = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or HOME, ".claude.json")
 ALERT_DIR = os.path.join(STATE_DIR, "alerts")
 ALERT = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "rex-claude-sessions", "alert")
 SETTINGS = os.path.join(CLAUDE_HOME, "settings.json")
@@ -56,6 +59,8 @@ ALERTS = ("done", "needs you")
 AT_REST = ("done", "idle")
 ACTIVE = ("needs you", "error", "done", "working")
 READ_AFTER = 86400
+LIMITS_EVERY = 600
+LIMITS_CWD = os.path.realpath(STATE_DIR)
 IDLE_REPORT = b"\033]7501;state=idle:app=claude-code\033\\"
 
 
@@ -106,7 +111,7 @@ def registry():
         except (OSError, ValueError):
             continue
         pid = d.get("pid")
-        if isinstance(pid, int) and alive(pid):
+        if isinstance(pid, int) and d.get("cwd") != LIMITS_CWD and alive(pid):
             out[pid] = d
     return out
 
@@ -562,6 +567,117 @@ def collect(with_detail=False):
     return rows, other
 
 
+def limits():
+    """The plan limits from the copy that Claude Code saves when it loads /usage."""
+    if DEMO:
+        with open(DEMO) as f:
+            return json.load(f).get("limits") or {}
+    if os.path.exists(LIMITS_OFF):
+        return {}
+    try:
+        with open(CLAUDE_STATE) as f:
+            saved = json.load(f).get("cachedUsageUtilization") or {}
+        fetched, usage = saved["fetchedAtMs"] / 1000, saved["utilization"]
+        found = []
+        for one in usage.get("limits") or []:
+            if one.get("kind") == "weekly_all":
+                found.append(("week", one.get("percent"), one.get("resets_at")))
+            elif one.get("kind") == "weekly_scoped":
+                model = ((one.get("scope") or {}).get("model") or {}).get("display_name")
+                if model:
+                    found.append((model, one.get("percent"), one.get("resets_at")))
+        five = usage.get("five_hour") or {}
+        found.append(("5h", five.get("utilization"), five.get("resets_at")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    now, windows = time.time(), []
+    for name, percent, resets in found:
+        resets = parse_time(resets) if resets else None
+        if isinstance(percent, (int, float)) and (resets is None or resets > now):
+            windows.append({"name": name, "percent": round(percent), "resets_at": resets})
+    return {"fetched_at": fetched, "windows": windows}
+
+
+def refresh_limits(least=LIMITS_EVERY):
+    """Let Claude Code load the limits again. `claude -p /usage` calls no model."""
+    if DEMO or os.path.exists(LIMITS_OFF):
+        return False
+    claude = shutil.which("claude") or os.path.join(HOME, ".local", "bin", "claude")
+    now, fetched = time.time(), limits().get("fetched_at") or 0
+    try:
+        tried = os.path.getmtime(LIMITS_TRIED)
+    except OSError:
+        tried = 0
+    if least >= LIMITS_EVERY and tried and fetched < tried - 120:
+        least = 3600
+    if now - max(tried, fetched) < least:
+        return False
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(LIMITS_TRIED, "w"):
+            pass
+        subprocess.run(["/usr/bin/nice", "-n", "10", claude, "-p", "/usage", "--strict-mcp-config",
+                        "--no-session-persistence", "--setting-sources", ""],
+                       cwd=LIMITS_CWD, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       start_new_session=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return (limits().get("fetched_at") or 0) > fetched
+
+
+def reset_text(resets):
+    when = datetime.fromtimestamp(round(resets / 60) * 60)
+    return when.strftime("%H:%M" if when.date() == datetime.now().date() else "%a %H:%M")
+
+
+def limits_line(width, color=True):
+    found = limits()
+    windows = found.get("windows") or []
+    if not windows:
+        return ""
+    old = time.time() - found["fetched_at"] if found.get("fetched_at") else 0
+    stale = " · %s ago" % age_text(old) if old > 1800 else ""
+
+    def build(bar, word, stale):
+        plain = styled = ""
+        for n, w in enumerate(windows):
+            full = min(bar, int(round(w["percent"] * bar / 100.0)))
+            blocks = "█" * full + "░" * (bar - full) + " " if bar else ""
+            number = "%d%%" % w["percent"]
+            tone = "1;31" if w["percent"] >= 90 else "33" if w["percent"] >= 75 else "0"
+            after = windows[n + 1] if n + 1 < len(windows) else None
+            same = after and w["resets_at"] and after["resets_at"] and abs(after["resets_at"] - w["resets_at"]) < 60
+            tail = " · %s%s" % (word, reset_text(w["resets_at"])) if w["resets_at"] and not same else ""
+            gap = "   " if after else ""
+            plain += "%s %s%s%s%s" % (w["name"], blocks, number, tail, gap)
+            styled += "\033[2m%s\033[0m \033[%sm%s%s\033[0m\033[2m%s\033[0m%s" % (w["name"], tone, blocks, number, tail, gap)
+        return plain + stale, styled + ("\033[2m%s\033[0m" % stale if stale else "")
+
+    for bar, word, old in ((10, "resets ", stale), (10, "", stale), (8, "", stale), (6, "", stale), (4, "", stale), (0, "", stale), (0, "", "")):
+        plain, styled = build(bar, word, old)
+        if len(plain) <= width:
+            return styled if color else plain
+    return clip(plain, width)
+
+
+def cmd_limits(args):
+    if args.on or args.off:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        if args.off:
+            with open(LIMITS_OFF, "w"):
+                pass
+            print("The limits are off. `sessions limits --on` turns them on.")
+            return
+        if os.path.exists(LIMITS_OFF):
+            os.remove(LIMITS_OFF)
+    elif os.path.exists(LIMITS_OFF):
+        print("The limits are off. `sessions limits --on` turns them on.")
+        return
+    refresh_limits(60)
+    print(limits_line(shutil.get_terminal_size((120, 24)).columns, sys.stdout.isatty())
+          or "Claude Code reports no plan limits. They exist only for a claude.ai subscription.")
+
+
 def where(row):
     p = row["rex"]
     if not p:
@@ -601,6 +717,9 @@ def table(rows, other):
         if color:
             cells[0] = "\033[%sm%s\033[0m" % (COLOR.get(r["state"], "0"), cells[0])
         print("  ".join(cells) + "  " + clip(topic, max(20, width - used)))
+    line = limits_line(width, color)
+    if line:
+        print("\n" + line)
     if other:
         print("\n%d other pane%s without Claude." % (other, "" if other == 1 else "s"))
 
@@ -1079,6 +1198,7 @@ def cmd_ui(args):
              "projects": project_view(), "current": None, "place": None, "window": None}
     listeners, owned, settled, worked = {}, {}, {}, {}
     lead = {"fd": None}
+    usage = {"busy": time.time(), "running": False}
     home = my_rex_session()
     me = os.environ.get("REX_BLOCK")
     docked = getattr(args, "docked", False)
@@ -1128,7 +1248,7 @@ def cmd_ui(args):
         with lock:
             count = len(state["rows"])
         if split.get("direction") == "vertical" and side == "before":
-            want, have = min(32, max(PANEL_ROWS, count + 8)), size["rows"]
+            want, have = min(32, max(PANEL_ROWS, count + 9)), size["rows"]
             new, pair = ratio * (want + 0.5) / have, (me, neighbour)
         elif split.get("direction") == "horizontal" and side == "after":
             want, have = PANEL_COLS, size["columns"]
@@ -1268,6 +1388,20 @@ def cmd_ui(args):
         except Exception as e:
             return None, "refresh failed: %s" % e
 
+    def load_limits(least=LIMITS_EVERY):
+        if usage["running"]:
+            return
+        usage["running"] = True
+
+        def run():
+            try:
+                if refresh_limits(least):
+                    redraw.set()
+            finally:
+                usage["running"] = False
+
+        threading.Thread(target=run, daemon=True).start()
+
     def show(rows, problem, found, windows):
         tab = None
         if me and rows is not None:
@@ -1331,6 +1465,10 @@ def cmd_ui(args):
                     pass
             if not DEMO:
                 share(rows, problem)
+                if any(r["state"] == "working" for r in rows or []):
+                    usage["busy"] = time.time()
+                if usage["busy"] > (limits().get("fetched_at") or 0):
+                    load_limits()
             for sid in ({r["rex"]["session_id"] for r in rows or [] if r["rex"]} | ({home} if home else set())):
                 if sid not in listeners:
                     listeners[sid] = None
@@ -1378,6 +1516,9 @@ def cmd_ui(args):
             waits = sum(1 for r in rows if to_ship(r))
             lines = [("\033[1m Claude sessions\033[0m\033[2m · %d open%s · %s\033[0m"
                       % (len(rows), " · %d to ship" % waits if waits else "", time.strftime("%H:%M")), [])]
+            usage_line = limits_line(cols - 2)
+            if usage_line:
+                lines.append((" " + usage_line, []))
             if not loaded:
                 lines.append(("\033[2m loading…\033[0m", []))
             group = None
@@ -1497,6 +1638,7 @@ def cmd_ui(args):
             elif token == "r":
                 with lock:
                     state["note"] = ""
+                load_limits(60)
                 dirty.set()
             elif token == "g":
                 view = (project_view() + 1) % 3
@@ -1688,7 +1830,7 @@ def cmd_list(args):
     rows, other = collect(with_detail=getattr(args, "detail", False))
     if getattr(args, "json", False):
         json.dump({"generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-                   "sessions": rows, "other_panes": other}, sys.stdout, ensure_ascii=False, indent=1)
+                   "limits": limits(), "sessions": rows, "other_panes": other}, sys.stdout, ensure_ascii=False, indent=1)
         print()
     else:
         table(rows, other)
@@ -1733,6 +1875,10 @@ def main():
     hook.add_argument("--install", action="store_true", help="add the hook to Claude Code's settings.json")
     hook.add_argument("--remove", action="store_true", help="remove the hook from Claude Code's settings.json")
     hook.set_defaults(func=cmd_hook)
+    plan = sub.add_parser("limits", help="print how much of your Claude plan limits is used")
+    plan.add_argument("--on", action="store_true", help="show the limits in the list")
+    plan.add_argument("--off", action="store_true", help="hide the limits and stop loading them")
+    plan.set_defaults(func=cmd_limits)
     sub.add_parser("doctor", help="check the installation").set_defaults(func=cmd_doctor)
     args = ap.parse_args()
     try:

@@ -9,6 +9,7 @@ allowed-tools:
   - "Bash(sessions idle)"
   - "Bash(sessions idle:*)"
   - "Bash(sessions label:*)"
+  - "Bash(sessions limits)"
   - "Bash(sessions doctor)"
 ---
 
@@ -27,6 +28,8 @@ Each entry has `name`, `topic`, `state`, `kind`, `age`, `subtasks`, `project`, `
 `ship` is not null when the session made a commit that is not pushed yet. `ship.branch` names the branch and `ship.folder` the folder. A session with `ship` that is `done` or `idle` waits for the user's word to ship. The list shows 🚢 on its line.
 
 A session that is `done` or `idle` with `subtasks` not empty has ended its turn while a background task of its own still runs, for example a wait for CI. It starts again by itself when the task ends, so its work is not finished yet. The same holds for a `working` session whose `activity` reads "1 shell still running" or the like. The list shows ◉ on its line.
+
+The top level of the JSON also has `limits`: the plan limits with `name`, `percent` used and `resets_at` (Unix seconds), and `fetched_at`. `sessions limits` loads them again and prints them. Use it when the user asks how much of their plan is left.
 
 `goal` is not null when the session has an active `/goal`. It holds the goal's text. Such a session keeps working by itself until the goal is met. The list shows ◎ on its line.
 
@@ -82,7 +85,7 @@ The other sessions hold the user's work and act with the user's authority.
 
 ## What the user has outside this skill
 
-- **The sessions list.** A compact live list sits in every tab: one line per session, grouped by state. A click on a line jumps to that session, also in another tab. Each session that is not idle starts with its project name. The `g` key in the list steps through three views: project names on the sessions that are not idle, on every session, and on none. The `i` key makes the selected session idle. `sessions dock` adds the list to every tab that has none. `sessions undock` closes all of them. A new tab gets its list automatically.
+- **The sessions list.** A compact live list sits in every tab: one line per session, grouped by state. A click on a line jumps to that session, also in another tab. A line under the title shows the plan limits; `sessions limits --off` hides it. Each session that is not idle starts with its project name. The `g` key in the list steps through three views: project names on the sessions that are not idle, on every session, and on none. The `i` key makes the selected session idle. `sessions dock` adds the list to every tab that has none. `sessions undock` closes all of them. A new tab gets its list automatically.
 - **Cmd+J in Rex** opens a picker with every Claude session, its state and its tab.
 
 ## When something is off
