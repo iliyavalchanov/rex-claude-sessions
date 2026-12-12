@@ -115,13 +115,14 @@ sh ~/.local/share/rex-claude-sessions/uninstall.sh
 - **The list.** It is one Python file with no dependencies. It listens to `rex events`, so it redraws when a state changes and stays idle between changes. Only one of the open lists asks Rex. It keeps the result in `~/.cache/rex-claude-sessions`, and the lists in the other tabs read it there. When that list closes, another one takes over.
 - **The ship mark.** Claude Code runs `sessions hook` in the background after each Bash command. When the command made a commit, the hook notes that commit for the session. The list then asks git whether a remote branch holds the commit, and shows 🚢 until one does. A repository with no remote gets no mark.
 - **The labels.** The list remembers each label that it set, or that already equals the topic. It changes only those labels and the plain `shell` label. So a label that you typed yourself is never replaced, except by `sessions label`.
-- **The jump.** The Rex app does not change its visible tab when the command line moves the focus. So the list writes the target to a file and asks the app to run one of its own actions through AppleScript: `tell application "Rex" to perform "claude_go"`. That action focuses the pane and selects its tab.
+- **The jump.** The Rex app does not change its visible tab when the command line moves the focus. So the list writes the target to a file and asks the app to run one of its own actions through AppleScript: `tell application "Rex" to perform "claude_go"`. That action focuses the pane and selects its tab. When Rex on another device, such as an iPhone, holds the list's pane, the list asks that app to select the tab instead. That needs Remote Control in the Rex settings on that device.
 
 ## When something does not work
 
 Run `sessions doctor` first. It checks Rex, the line in `init.lua` and the Claude Code folder.
 
 - **A click focuses the pane, but the tab does not change.** Run `rex config reload`. If macOS asks to let Rex control Rex, allow it.
+- **A tap on the iPhone does not open the session.** Turn on Remote Control in the Rex app on the iPhone: Settings, General.
 - **The list is gone.** Run `sessions dock`, or open the Rex command palette and choose "Claude: Open Sessions List".
 - **A session shows "outside Rex".** It runs in another terminal. The list shows it, but there is no pane to go to.
 - **A session has a commit that is not pushed, but no 🚢.** The session started before the hook was installed, so its commits were not noted. Start the session again and the next commit gets the mark.

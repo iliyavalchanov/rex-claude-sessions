@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 HOME = os.path.expanduser("~")
 CLAUDE_HOME = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 REGISTRY = os.path.join(CLAUDE_HOME, "sessions")
@@ -675,7 +675,39 @@ def my_rex_session():
     return rex_json("whoami", "--json", check=False).get("session_id")
 
 
+def remote_app():
+    """The Rex app on another device that holds this pane, such as an iPhone. None when the Mac holds it."""
+    mine = os.environ.get("REX_BLOCK")
+    if not mine:
+        return None
+    view = rex_json("session", "inspect", mine, "--json", check=False)
+    owner = next((b.get("owner") for w in view.get("windows") or [] for layer in w.get("layers") or []
+                  for b in layer.get("blocks") or [] if b.get("block_id") == mine), None)
+    if not owner:
+        return None
+    for c in rex_json("client", "ls", "--json", check=False).get("clients") or []:
+        if c.get("client_id") == owner:
+            app = (c.get("info") or {}).get("kind") == "app"
+            return c if app and (c.get("principal") or {}).get("transport") != "unix" else None
+    return None
+
+
+def focus_remote(p, client):
+    rex("focus", "-s", p["session_id"], p["block_id"])
+    try:
+        rex("-C", client["client_id"], "do", "session.select",
+            "session_id=" + p["session_id"], "window_id=" + p["window_id"])
+    except RexError as e:
+        if "Remote Control" in str(e):
+            return "Turn on Remote Control: Rex Settings, General"
+        return "Rex did not switch tabs on %s: %s" % (client["info"].get("label") or "the device", clip(str(e), 120))
+    return None
+
+
 def focus_pane(p, home=None):
+    client = remote_app()
+    if client:
+        return focus_remote(p, client)
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(GO_FILE, "w") as f:
