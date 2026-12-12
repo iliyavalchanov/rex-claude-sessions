@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-VERSION = "1.6.2"
+VERSION = "1.7.0"
 HOME = os.path.expanduser("~")
 CLAUDE_HOME = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 REGISTRY = os.path.join(CLAUDE_HOME, "sessions")
@@ -208,7 +208,8 @@ def panes(views=None):
             label = w.get("label") or ""
             tab = {"session_id": view.get("session_id"), "window_id": w.get("window_id"), "tab": index,
                    "labels": [], "blocks": 0, "anchor": None, "focused": w.get("focused_block_id"),
-                   "active": w.get("window_id") == view.get("active_window_id")}
+                   "active": w.get("window_id") == view.get("active_window_id"),
+                   "zoomed": bool(w.get("zoomed_block_id"))}
             windows.append(tab)
             for layer in w.get("layers", []):
                 rects = {}
@@ -908,6 +909,41 @@ def follow_labels(rows, owned):
         del owned[block]
 
 
+LEAVE_LIST = """
+local s, list, target = "%s", "%s", "%s"
+local view = rex.call("session.view", { session_id = s })
+if view == nil then return end
+for _, w in ipairs(view.windows or {}) do
+  if w.focused_block_id == list and w.window_id ~= view.active_window_id then
+    local _, err = rex.call("session.focus_block", { session_id = s, block_id = target })
+    if err == nil then rex.call("session.focus_window", { session_id = s, window_id = view.active_window_id }) end
+  end
+end
+"""
+
+
+def leave_lists(rows, last):
+    """In each tab that is not active, move the focus from the list to the pane that had it before.
+
+    Rex names a tab after its focused pane. session.focus_block also makes the tab active, so the
+    script makes the old tab active again in the same call.
+    """
+    claude = [r["rex"]["block_id"] for r in rows if r["rex"]]
+    for w in LAST["windows"]:
+        here = [p for p in LAST["panes"] if p["window_id"] == w["window_id"]]
+        work = [p["block_id"] for p in here if p["pane_label"] != BAR_LABEL]
+        if w["focused"] in work:
+            last[w["window_id"]] = w["focused"]
+            continue
+        if w["active"] or w["zoomed"] or not work or w["focused"] not in [p["block_id"] for p in here]:
+            continue
+        before = last.get(w["window_id"])
+        target = before if before in work else next((b for b in claude if b in work), work[0])
+        rex("do", "-e", LEAVE_LIST % (w["session_id"], w["focused"], target), check=False)
+    for window_id in set(last) - {w["window_id"] for w in LAST["windows"]}:
+        del last[window_id]
+
+
 def cmd_label(args):
     rows, _ = collect()
     changed = 0
@@ -1041,7 +1077,7 @@ def cmd_ui(args):
     dirty, redraw, stop = threading.Event(), threading.Event(), threading.Event()
     state = {"rows": [], "selected": None, "note": "", "problem": "", "hit": {}, "loaded": False,
              "projects": project_view(), "current": None, "place": None, "window": None}
-    listeners, owned, settled = {}, {}, {}
+    listeners, owned, settled, worked = {}, {}, {}, {}
     lead = {"fd": None}
     home = my_rex_session()
     me = os.environ.get("REX_BLOCK")
@@ -1287,6 +1323,10 @@ def cmd_ui(args):
                     pass
                 try:
                     follow_labels(rows, owned)
+                except Exception:
+                    pass
+                try:
+                    leave_lists(rows, worked)
                 except Exception:
                     pass
             if not DEMO:
