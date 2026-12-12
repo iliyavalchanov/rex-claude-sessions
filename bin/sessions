@@ -651,7 +651,7 @@ def limits_line(width, color=True):
             gap = "   " if after else ""
             plain += "%s %s%s%s%s" % (w["name"], used + left, number, tail, gap)
             styled += "\033[2m%s\033[0m \033[%sm%s\033[0m\033[2m%s\033[0m\033[%sm%s\033[0m\033[2m%s\033[0m%s" % (
-                w["name"], tone, used, left, tone, number, tail, gap)
+                w["name"], tone, used, left, "2" if bar or tone == "0" else tone, number, tail, gap)
         return plain + stale, styled + ("\033[2m%s\033[0m" % stale if stale else "")
 
     for bar, word, old in ((10, "resets ", stale), (10, "", stale), (8, "", stale), (6, "", stale), (4, "", stale), (0, "", stale), (0, "", "")):
